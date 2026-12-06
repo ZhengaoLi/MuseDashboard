@@ -498,7 +498,8 @@ def context_checks(browser, base, mtoken, ctoken, htoken):
     ctx_post(base, ctoken, "left_home", 30)                                       # arrives late, happened earlier
     pg.wait_for_timeout(6500)
     rec("context: out-of-order older event does not replace the newer state", "entered Home geofence" in (pg.inner_text(sel) if pg.is_visible(sel) else ""))
-    rec("context: duplicate event is not stored twice", ctx_post(base, ctoken, "arrived_home", 1)[1].get("duplicate") is True)
+    ctx_post(base, ctoken, "arrived_home", 0.1)
+    rec("context: a double fire (same event within 30 s) is not stored twice", ctx_post(base, ctoken, "arrived_home", 0.1)[1].get("duplicate") is True)
     rec("context: no JS errors", not st["errors"], "; ".join(st["errors"]))
     ctx.close()
     ctx, pg, st = open_page(browser, "mobile", base)
@@ -596,13 +597,448 @@ def monitor_checks(browser, base):
         r = pg.evaluate("""() => ({sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight, iw: innerWidth, ih: innerHeight,
           over: [...document.querySelectorAll('.rows')].filter(e => e.scrollHeight > e.clientHeight + 1).map(e => e.parentElement.id),
           clock: document.getElementById('clock').textContent, focus: (document.querySelector('#p-focus .ft') || {}).textContent || '',
-          panels: [...document.querySelectorAll('.panel:not([hidden])')].filter(e => !e.querySelector('.rows').textContent.trim()).map(e => e.id),
+          panels: [...document.querySelectorAll('main:not([hidden]) .panel:not([hidden])')].filter(e => !e.querySelector('.rows').textContent.trim()).map(e => e.id),
+          ages: [...document.querySelectorAll('.panel h2 .age')].map(e => e.textContent),
+          sideOut: [...document.querySelectorAll('#over-main .row .side')].filter(e => { const a = e.getBoundingClientRect(), b = e.closest('.row').getBoundingClientRect(); return a.left < b.left - 2 || a.right > b.right + 2 || a.top < b.top - 2 || a.bottom > b.bottom + 2; }).length,
+          glass: [...document.querySelectorAll('#over-main *')].filter(e => getComputedStyle(e).backdropFilter !== 'none').length,
+          countsH: Math.round(document.getElementById('counts').getBoundingClientRect().height),
           box: (() => { const b = document.getElementById('screen').getBoundingClientRect(); return [Math.round(b.right), Math.round(b.bottom)]; })()})""")
         rec("%s: fits the screen with no page scrolling" % tag, r["sw"] <= r["iw"] and r["sh"] <= r["ih"] and r["box"][0] <= w + 1 and r["box"][1] <= hgt + 1, r)
         rec("%s: nothing is cut off inside a panel (overflow becomes '+N more')" % tag, not r["over"], r["over"])
         rec("%s: shows the clock, the recommendation and non-empty panels" % tag, re.match(r"^\d\d:\d\d$", r["clock"]) is not None and bool(r["focus"]) and not r["panels"], r)
+        rec("%s: the overview's row labels stay inside their rows, nothing picks up the focus view's styles, the header stays on one line" % tag, r["sideOut"] == 0 and r["glass"] == 0 and r["countsH"] < 60, (r["sideOut"], r["glass"], r["countsH"]))
+        rec("%s: panels show when they last changed (a label, never a hidden row)" % tag, bool(r["ages"]) and all(re.match(r"^changed (just now|.+ ago)$", a) for a in r["ages"]), r["ages"])
         rec("%s: read-only, only GET requests, no console errors" % tag, all(m == "GET" for m, _ in methods) and not errs, (methods[:5], errs[:3]))
         ctx.close()
+    # a wall display picks up a new release by itself: no reload while the files are unchanged, a reload as soon as one changes
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+    seen = {"n": 0, "changed": False}
+    def serve(route):
+        if route.request.resource_type == "fetch":
+            seen["n"] += 1
+        resp = route.fetch()
+        body = resp.text() + ("\n/* a new release */" if seen["changed"] and route.request.resource_type == "fetch" else "")
+        route.fulfill(response=resp, body=body)
+    pg.route("**/static/monitor.js", serve)
+    pg.goto(base + "/static/monitor.html?vcheck=1000", wait_until="load"); pg.wait_for_timeout(500)
+    pg.evaluate("window.__marker = 1"); pg.wait_for_timeout(4500)
+    rec("monitor/self-reload: it checks its own files and does NOT reload while nothing changed", seen["n"] >= 3 and pg.evaluate("window.__marker === 1"), seen["n"])
+    seen["changed"] = True; pg.wait_for_timeout(4500)
+    rec("monitor/self-reload: it reloads by itself once a file has changed, and keeps working", pg.evaluate("window.__marker === undefined") and re.match(r"^\d\d:\d\d$", pg.evaluate("document.getElementById('clock').textContent")) is not None)
+    ctx.close()
+
+
+def work_checks(browser, base, mtoken, ctoken):
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(call(base, "/api/work")[1]["tz"]); y = (datetime.now(tz) - timedelta(days=1)).date()
+    at = lambda hh, mm=0: datetime(y.year, y.month, y.day, hh, mm, tzinfo=tz).isoformat()
+    for ev, t in (("arrived_office", at(9)), ("left_office", at(17, 30))):
+        call(base, "/api/context/events", "POST", {"event": ev, "ts": t}, ctoken)
+    day = {"date": y.isoformat(), "device": "gatebook", "first_active": at(9, 10), "last_active": at(21), "active_minutes": 470, "total_samples": 500,
+           "categories": {"code": 300, "meeting": 90}, "spans": [[at(9, 10), at(12)], [at(13), at(17)], [at(20), at(21)]]}
+    rec("work: aggregates are accepted with the chronicle token only", call(base, "/api/work/days", "POST", {"days": [day]}, ctoken)[0] == 200
+        and call(base, "/api/work/days", "POST", {"days": [day]})[0] == 401 and call(base, "/api/work/days", "POST", {"days": [day]}, mtoken)[0] == 401)
+    rec("work: app names, domains and unknown categories are rejected", call(base, "/api/work/days", "POST", {"days": [dict(day, top_apps=[{"app": "x", "minutes": 1}])]}, ctoken)[0] == 422
+        and call(base, "/api/work/days", "POST", {"days": [dict(day, categories={"SomeApp": 5})]}, ctoken)[0] == 422)
+    d = call(base, "/api/work?from=%s&to=%s" % (y, y))[1]["days"][0]
+    rec("work: office hours and computer time inside the office are computed on the server", d["office_minutes"] == 510 and d["office_active_minutes"] == 410 and d["computer_active_minutes"] == 470, d)
+    for vp in VIEWPORTS:
+        ctx, pg, st = open_page(browser, vp, base, None, [])
+        pg.evaluate("location.hash='#week'"); pg.wait_for_timeout(1200)
+        r = pg.evaluate("""() => ({rows: document.querySelectorAll('#work .wrow').length, txt: document.getElementById('work').innerText, hs: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1})""")
+        tag = "work/%s" % vp
+        rec("%s: the week view lists 7 days with office hours" % tag, r["rows"] == 7 and "8h 30m at office" in r["txt"] and "6h 50m on computer there" in r["txt"], r["txt"][:160])
+        rec("%s: no horizontal scroll and no page errors" % tag, not r["hs"] and not st["errors"] and not st["bad_requests"], (st["errors"][:2], st["bad_requests"][:2]))
+        ctx.close()
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+    pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(1800)
+    r = pg.evaluate("() => ({c: document.getElementById('counts').innerText, over: document.getElementById('counts').scrollWidth > document.getElementById('counts').clientWidth + 1, sh: document.documentElement.scrollHeight, ih: innerHeight})")
+    rec("work/monitor: the header shows office hours (or makes room for an alert) and still fits", ("at office \u00b7 7d" in r["c"] or "clash" in r["c"] or "to check" in r["c"]) and not r["over"] and r["sh"] <= r["ih"], r)
+    ctx.close()
+
+
+def lines_checks(browser, base, mtoken):
+    """Research threads: a bet, directions with their gate, the few tasks that matter now; the rest folded."""
+    iso = lambda d: d.isoformat(timespec="seconds")
+    due = iso(datetime.now(timezone.utc) + timedelta(days=63))
+    summary = " ".join("Sentence %d of a long research summary that should be folded, not printed in full on the card." % i for i in range(1, 9))
+    up, _ = call(base, "/api/update", "POST", {
+        "threads": [{"id": "lnx-th", "title": "LINES-FIXTURE Self-evolving agent", "area": "research", "status": "active", "bet": "Skill uptake on a local 27B model", "summary": summary, "next_step": "Run the first baseline"}],
+        "lines": [{"id": "lnx-a", "thread": "lnx-th", "title": "LINES-FIXTURE Baseline line", "status": "active", "clarity": "converging", "gate": "baseline logs are complete", "order": 1},
+                  {"id": "lnx-b", "thread": "lnx-th", "title": "LINES-FIXTURE Memory line", "status": "active", "clarity": "executing", "gate": "dev evaluation has results", "order": 2},
+                  {"id": "lnx-p", "thread": "lnx-th", "title": "LINES-FIXTURE Parked line", "status": "parked", "gate": "C1 and C2 evidence", "why": "waits for the evaluation results", "order": 3},
+                  {"id": "lnx-d", "thread": "lnx-th", "title": "LINES-FIXTURE Dead line", "status": "dead", "why": "ablation showed no effect", "order": 4}],
+        "queue": [{"id": "lnx-q%d" % i, "title": "LINES-FIXTURE task %d" % i, "thread": "lnx-th", "line": "lnx-a", "status": "todo", "order": i} for i in range(1, 6)]
+                 + [{"id": "lnx-qw", "title": "LINES-FIXTURE waiting task", "thread": "lnx-th", "line": "lnx-a", "status": "waiting"},
+                    {"id": "lnx-qb", "title": "LINES-FIXTURE memory task", "thread": "lnx-th", "line": "lnx-b", "status": "active"},
+                    {"id": "lnx-qp", "title": "LINES-FIXTURE parked task", "thread": "lnx-th", "line": "lnx-p", "status": "todo"},
+                    {"id": "lnx-ql", "title": "LINES-FIXTURE loose task", "thread": "lnx-th", "status": "todo"}],
+        "deadlines": [{"id": "lnx-dl", "title": "LINES-FIXTURE submission", "thread": "lnx-th", "due": due, "status": "open"}]}, mtoken)
+    rec("lines: Muse can publish a bet, lines with gates and tasks that join a line", up == 200, up)
+
+
+    bad = call(base, "/api/update", "POST", {"lines": [{"id": "lnx-x", "thread": "lnx-th", "title": "x", "status": "dead"}]}, mtoken)[0]
+    rec("lines: killing a line without a reason is refused", bad == 422, bad)
+    for vp in VIEWPORTS:
+        ctx, pg, st = open_page(browser, vp, base, None, [])
+        go(pg, "home"); pg.wait_for_selector("#matters details.area", timeout=8000)
+        pg.evaluate("location.hash='#thread=lnx-th'"); pg.wait_for_timeout(800)
+        pg.wait_for_selector("#thread-lnx-th[open]", timeout=4000)
+        r = pg.evaluate("""() => { const c = document.getElementById('thread-lnx-th'), vis = e => !!(e.offsetWidth || e.offsetHeight);
+            const act = [...c.querySelectorAll('.ln-active')], t = c.innerText;
+            const folds = [...c.querySelectorAll('details.fold')], f = x => folds.find(d => d.querySelector('summary').innerText.indexOf(x) === 0);
+            const rows = e => [...e.querySelectorAll('.rel-row')].filter(r => !r.closest('details.fold:not([open])')).length;
+            return {bet: (c.querySelector('.bet-t') || {}).innerText, nAct: act.length, gate: act.map(a => (a.querySelector('.ln-gate') || {}).innerText || ''),
+              rowsA: act[0] ? rows(act[0]) : -1, rowsB: act[1] ? rows(act[1]) : -1,
+              more: (f('+') || {}).open, parked: (f('Parked') || {}).open, dead: (f('Dead ends') || {}).open, loose: (f('Not on a line') || {}).open, sum: (f('Full summary') || {}).open, src: (f('Sources') || {}).open,
+              hasParkedText: t.indexOf('LINES-FIXTURE parked task') >= 0 && vis([...c.querySelectorAll('.rel-row')].find(e => e.innerText.indexOf('parked task') >= 0) || document.body) && !!(f('Parked') || {}).open,
+              plainSources: [...c.children].some(e => e.tagName === 'DIV' && e.classList.contains('src')), chip: (c.querySelector('summary .tag') || {}).innerText || '',
+              waitVisible: t.indexOf('LINES-FIXTURE waiting task') >= 0, long: t.indexOf('Sentence 8 of a long research summary') >= 0 && !(f('Full summary') || {}).open && !vis([...c.querySelectorAll('.s.full')][0] || document.body) ,
+              hs: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1}; }""")
+        tag = "lines/%s" % vp
+        rec("%s: the current bet is shown and two active lines carry their gate" % tag, r["bet"] == "Skill uptake on a local 27B model" and r["nAct"] == 2 and all(g.startswith("GATE") or g.upper().startswith("GATE") for g in r["gate"]), r)
+        rec("%s: an active line shows at most 3 tasks plus the waiting one; the rest is folded" % tag, r["rowsA"] == 4 and r["more"] is False and r["rowsB"] == 1, r)
+        rec("%s: parked, dead, loose tasks, the long summary and the sources are folded by default" % tag, r["parked"] is False and r["dead"] is False and r["loose"] is False and r["sum"] is False and r["src"] is False and not r["plainSources"], r)
+        rec("%s: the deadline chip counts days" % tag, "days" in r["chip"], r["chip"])
+        rec("%s: no horizontal scroll and no page errors" % tag, not r["hs"] and not st["errors"] and not st["bad_requests"], (st["errors"][:2], st["bad_requests"][:2]))
+        ctx.close()
+
+
+def overview_dedupe_checks(browser, base, mtoken):
+    """The overview shows one thing once: identical events merge, a repeated title collapses to one row with its count."""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(call(base, "/api/work")[1]["tz"]); d0 = datetime.now(tz).date()
+    at = lambda days, hh, mm: datetime(d0.year, d0.month, d0.day, hh, mm, tzinfo=tz).replace(tzinfo=None).__add__(timedelta(days=days)).replace(tzinfo=tz).isoformat()
+    ev = [{"id": "dd-c%d" % i, "title": "DEDUPE-FIXTURE class", "start": at(i, 0, 30), "end": at(i, 1, 15), "status": "confirmed"} for i in (2, 3, 4)]
+    ev += [{"id": "dd-t1", "title": "DEDUPE-FIXTURE twice", "start": at(2, 0, 20), "end": at(2, 0, 25), "status": "confirmed"},
+           {"id": "dd-t2", "title": "DEDUPE-FIXTURE twice", "start": at(2, 0, 20), "end": at(2, 0, 25), "status": "confirmed"}]
+    rec("overview: events publish for the dedupe check", call(base, "/api/update", "POST", {"schedule": ev}, mtoken)[0] == 200)
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+    pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(1800)
+    r = pg.evaluate("""() => { const t = document.getElementById('over-main').innerText, n = s => t.split(s).length - 1, wk = document.getElementById('p-week').innerText;
+        return {twice: n('DEDUPE-FIXTURE twice'), cls: n('DEDUPE-FIXTURE class'), x3: /DEDUPE-FIXTURE class[^]{0,60}\u00d73/.test(wk), projects: !!document.getElementById('p-projects'),
+                week_in_right: !!document.querySelector('.col:last-child #p-week'), over: document.documentElement.scrollHeight > innerHeight + 1}; }""")
+    rec("overview: two identical events (same title, same start) are shown once", r["twice"] == 1, r)
+    rec("overview: a title that repeats collapses into one row with its count", r["cls"] == 1 and r["x3"], r)
+    rec("overview: the Projects panel is gone and Later this week sits in the right column", not r["projects"] and r["week_in_right"], r)
+    rec("overview: the page still fits the screen", not r["over"], r)
+    ctx.close()
+
+
+def health_checks(browser, base, mtoken):
+    """What the server notices by arithmetic (failed or missed automations, overlapping events) reaches the wall and the dashboard without breaking the header."""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(call(base, "/api/work")[1]["tz"]); d0 = datetime.now(tz).date()
+    at = lambda days, hh, mm: (datetime(d0.year, d0.month, d0.day, hh, mm) + timedelta(days=days)).replace(tzinfo=tz).isoformat()
+    ago = lambda **k: (datetime.now(tz) - timedelta(**k)).isoformat(timespec="seconds")
+    up = call(base, "/api/update", "POST", {
+        "automations": [{"id": "hc-fail", "name": "HEALTH-FIXTURE failing job", "kind": "daily", "status": "failed"},
+                        {"id": "hc-miss", "name": "HEALTH-FIXTURE silent job", "kind": "daily", "status": "ok", "last_run": ago(days=3), "next_run": ago(hours=5)},
+                        {"id": "hc-ok", "name": "HEALTH-FIXTURE fine job", "kind": "daily", "status": "ok", "last_run": ago(hours=20), "next_run": ago(minutes=-240)},
+                        {"id": "hc-old", "name": "HEALTH-FIXTURE finished reminder", "kind": "once", "status": "paused", "next_run": ago(days=3)}],
+        "schedule": [{"id": "hc-e1", "title": "HEALTH-FIXTURE first", "start": at(5, 12, 0), "end": at(5, 13, 0), "status": "confirmed"},
+                     {"id": "hc-e2", "title": "HEALTH-FIXTURE second", "start": at(5, 12, 30), "end": at(5, 13, 30), "status": "confirmed"},
+                     {"id": "hc-e3", "title": "HEALTH-FIXTURE third", "start": at(5, 13, 0), "end": at(5, 14, 0), "status": "confirmed"}]}, mtoken)[0]
+    rec("health: Muse can publish the fixtures", up == 200, up)
+    hl = call(base, "/api/state")[1].get("health", {})
+    ids = {a["id"]: a["problem"] for a in hl.get("automations", [])}
+    rec("health: a failed job and a job that missed its run are listed; a fine job and a finished reminder are not", ids.get("hc-fail") == "failed" and ids.get("hc-miss") == "missed" and "hc-ok" not in ids and "hc-old" not in ids, ids)
+    pairs = {frozenset((c["a"], c["b"])) for c in hl.get("clashes", [])}
+    rec("health: overlapping events clash, back-to-back ones do not", frozenset(("hc-e1", "hc-e2")) in pairs and frozenset(("hc-e1", "hc-e3")) not in pairs and frozenset(("hc-e2", "hc-e3")) in pairs, sorted(map(sorted, pairs))[:4])
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+    pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(1800)
+    r = pg.evaluate("""() => { const c = document.getElementById('counts'), p = document.getElementById('pulse').getBoundingClientRect(), h = document.querySelector('header');
+        return {txt: c.innerText, pulseRight: Math.round(p.right), w: innerWidth, hdrOver: h.scrollWidth > h.clientWidth + 1}; }""")
+    rec("health/wall: the header counts the jobs to check and the clashes", "to check" in r["txt"] and "clash" in r["txt"], r)
+    rec("health/wall: the header still fits (the Muse status is not cut off at the edge)", r["pulseRight"] <= r["w"] and not r["hdrOver"], r)
+    ctx.close()
+    ctx, pg, st = open_page(browser, "desktop", base, None, [])
+    pg.wait_for_timeout(600)
+    r2 = pg.evaluate("""() => ({warn: document.querySelectorAll('.chip2.warn').length, sys: document.body.textContent.indexOf('need a look') >= 0 || document.body.textContent.indexOf('needs a look') >= 0})""")
+    rec("health/dashboard: the timeline marks clashing events and the system status names the jobs to check", r2["warn"] > 0 and r2["sys"], r2)
+    rec("health/dashboard: no page errors", not st["errors"] and not st["bad_requests"], (st["errors"][:2], st["bad_requests"][:2]))
+    ctx.close()
+
+
+def compute_checks(browser, base):
+    """The COMPUTE panel on the wall: hidden until the probe has reported (and on a backend that has no such field), shows the GPU, the job and the disks, marks a stale reading,
+    hints at a stalled job, colours a full disk, and never overlaps or clips the panels around it. The reading is injected into /api/state in the browser, so this does not depend on the backend version."""
+    import json as _j
+    GPU = {"name": "RTX 5060 Ti", "util_pct": 71, "mem_used_mb": 11200, "mem_total_mb": 16311, "temp_c": 54}
+    DISKS = [{"mount": "/", "used_pct": 77, "free_gb": 213}, {"mount": "/data", "used_pct": 51, "free_gb": 429}]
+    JOB = [{"name": "python", "label": "analysis/sw_baseline_eval", "gpu_mem_mb": 10900, "running_min": 192}]
+    HOST = {"load1": 3.2, "cpus": 16, "mem_avail_gb": 24.5, "mem_total_gb": 31.3, "cpu_pct": 23}
+    base_c = {"status": "ok", "age_seconds": 30, "gpu": GPU, "jobs": JOB, "gpu_idle_min": 0, "disks": DISKS, "host": HOST, "possibly_stalled": False, "disks_over": [], "disks_warn": []}
+
+    def shoot(compute):
+        ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        def handler(route):
+            r = route.fetch(); body = _j.loads(r.body()); body["wall"] = {"mode": "overview"}
+            if compute is None: body.pop("compute", None)
+            else: body["compute"] = compute
+            route.fulfill(response=r, body=_j.dumps(body), headers=dict(r.headers, **{"content-type": "application/json"}))
+        pg.route("**/api/state*", handler)
+        pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(1800)
+        r = pg.evaluate("""() => { const q = id => document.getElementById(id), c = q('p-compute'), vis = !c.hidden && getComputedStyle(c).display !== 'none';
+            const box = e => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; };
+            const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+            const others = ['p-waiting', 'p-week', 'p-papers'].map(i => q(i)).filter(e => e && getComputedStyle(e).display !== 'none');
+            const rowsClipped = [...document.querySelectorAll('.panel:not([hidden]) .rows')].filter(e => e.scrollHeight > e.clientHeight + 1).length;
+            const dk = [...c.querySelectorAll('.dk')].map(e => ({t: e.textContent, over: e.classList.contains('over'), warn: e.classList.contains('warn'), col: getComputedStyle(e.querySelector('b')).color}));
+            const hdr = document.querySelector('header'), h2 = c.querySelector('h2'), hd = c.querySelector('.hd');
+            const hdWrapped = hd ? hd.getBoundingClientRect().bottom > h2.getBoundingClientRect().bottom + 4 : false;
+            return {vis, hdWrapped, text: c.innerText, stale: c.classList.contains('stale'), dk, rowsClipped, hdrOver: hdr.scrollWidth > hdr.clientWidth + 1, pageOver: document.documentElement.scrollHeight > innerHeight + 1,
+                    overlap: vis ? others.some(e => hit(box(c), box(e))) : false, bottom: Math.round(box(c)[3]), right: Math.round(box(c)[2]), w: innerWidth, h: innerHeight}; }""")
+        r["errors"] = errors; ctx.close(); return r
+
+    a = shoot(base_c)
+    rec("compute: shown once the probe has reported, with the GPU, the job and both disks", a["vis"] and "71%" in a["text"] and "analysis/sw_baseline_eval" in a["text"] and "10.9 / 15.9 GiB" in a["text"] and "77%" in a["text"] and "51%" in a["text"], a["text"][:160])
+    rec("compute: it does not overlap the panels beside it, nothing is clipped, nothing leaves the screen, the header still fits",
+        not a["overlap"] and a["rowsClipped"] == 0 and a["bottom"] <= a["h"] and a["right"] <= a["w"] and not a["hdrOver"] and not a["pageOver"], {k: a[k] for k in ("overlap", "rowsClipped", "bottom", "hdrOver", "pageOver")})
+    rec("compute: no page errors", not a["errors"], a["errors"][:2])
+    rec("compute: CPU, RAM and both disks sit on the title line (23 % CPU, 22 % RAM here) without wrapping it", "CPU" in a["text"] and "23%" in a["text"] and "RAM" in a["text"] and "22%" in a["text"] and not a["hdWrapped"], a["text"][:120])
+    rec("compute: an older backend or a first reading without CPU/RAM still draws the panel, only without those chips",
+        (lambda r: r["vis"] and "CPU" not in r["text"] and "RAM" not in r["text"] and "GPU" in r["text"] and not r["hdWrapped"])(shoot(dict(base_c, host={"load1": 1.0, "cpus": 16, "mem_avail_gb": 24.5}))), "no host extras")
+    rec("compute: disks below 85 % carry no warning colour", all(not d["over"] and not d["warn"] for d in a["dk"]), a["dk"])
+
+    for label, c in (("never", {"status": "never"}), ("an older backend without the field", None)):
+        n = shoot(c)
+        rec("compute: hidden for %s, and the rest of the wall is unclipped" % label, not n["vis"] and n["rowsClipped"] == 0, {k: n[k] for k in ("vis", "rowsClipped")})
+
+    st = shoot(dict(base_c, status="stale", age_seconds=840))
+    rec("compute: an old reading says how old it is and is greyed, never shown as current; its CPU/RAM/disk numbers are not repeated",
+        st["vis"] and st["stale"] and "no reading for 14m" in st["text"] and "CPU" not in st["text"] and "RAM" not in st["text"] and not st["hdWrapped"], st["text"][:140])
+    hot = shoot(dict(base_c, host=dict(HOST, cpu_pct=97, mem_avail_gb=1.5)))
+    cpu_c = [x for x in hot["dk"] if x["t"].startswith("CPU")]; ram_c = [x for x in hot["dk"] if x["t"].startswith("RAM")]
+    rec("compute: CPU at 97 % and RAM at 95 % turn red, and the title line still does not wrap", cpu_c and ram_c and cpu_c[0]["over"] and ram_c[0]["over"] and not hot["hdWrapped"], hot["dk"])
+
+    sk = shoot(dict(base_c, possibly_stalled=True, gpu_idle_min=34, gpu=dict(GPU, util_pct=0), disks=[{"mount": "/", "used_pct": 92, "free_gb": 60}, {"mount": "/data", "used_pct": 86, "free_gb": 100}], disks_over=["/"], disks_warn=["/data"]))
+    over = [x for x in sk["dk"] if x["over"]]; warn = [x for x in sk["dk"] if x["warn"]]
+    rec("compute: a job on an idle GPU is flagged as possibly stalled (a hint, in words)", "GPU idle 34m" in sk["text"] and "may be stalled" in sk["text"], sk["text"][:160])
+    rec("compute: a disk at 90 % is red, one at 85 % amber, and the two colours differ", len(over) == 1 and len(warn) == 1 and over[0]["t"].endswith("92%") and warn[0]["t"].endswith("86%") and over[0]["col"] != warn[0]["col"], sk["dk"])
+    rec("compute: the stalled-job line does not push the panel into its neighbours", not sk["overlap"] and sk["rowsClipped"] == 0 and sk["bottom"] <= sk["h"], {k: sk[k] for k in ("overlap", "rowsClipped", "bottom")})
+
+    nj = shoot(dict(base_c, jobs=[], gpu=dict(GPU, util_pct=0, mem_used_mb=10)))
+    rec("compute: with no job the panel says so", "No job on the GPU" in nj["text"], nj["text"][:120])
+    many = shoot(dict(base_c, jobs=JOB * 3))
+    rec("compute: several jobs show the biggest and count the rest", "+2 more on the GPU" in many["text"], many["text"][:140])
+
+
+def lectures_checks(browser, base):
+    """The Lectures reader: a tab, the reader loaded only when the view is opened, courses and classes, Markdown in summaries, transcript text that can never run or change the page,
+    in-page search, a phone-width layout without sideways scrolling, and a token dialog instead of an error when this device has no token. The API is faked in the browser."""
+    import json as _j
+    XSS = 'Injected: <img src=x onerror="window.__x=1"> <script>window.__x=2</script> **not bold** [a](javascript:alert(1))'
+    LONG = ("Today we start with the knapsack problem. " * 6) + "\n\n" + ("Next, the ski rental problem and competitive analysis. " * 10)
+    OV = {"courses": [{"label": "LECTURES-FIXTURE Algorithm", "sessions": [
+              {"id": "t-aaa", "name": "recording_5.txt", "session_date": "2026-11-05", "kind": "class", "recorded_at": "2026-11-05T12:23:31-05:00", "basis": "transcript_file", "chars": 41877, "parts": 1, "summary": "Topological sort and max flow."},
+              {"id": "t-bbb", "name": "recording_2.txt", "session_date": "2026-10-29", "kind": "class", "recorded_at": "2026-10-29T11:44:43-04:00", "basis": "transcript_file", "chars": 31772, "parts": 2, "summary": "Dijkstra and ski rental."}]}],
+          "unfiled": [{"id": "t-ddd", "name": "recording_9.txt", "recorded_at": "2026-11-05T21:00:00-05:00", "chars": 5200}]}
+    DET = {"id": "t-bbb", "name": "recording_2.txt", "label": "LECTURES-FIXTURE Algorithm", "session_date": "2026-10-29", "kind": "class", "recorded_at": "2026-10-29T11:44:43-04:00", "basis": "transcript_file", "chars": 31772,
+           "summary": "## Topics\n\n- **Dijkstra** and paths\n- `ski rental`\n\n| Topic | Minutes |\n|---|---|\n| Dijkstra | 30 |\n\n[notes](https://example.com/n) " + XSS,
+           "parts": [{"id": "t-bbb", "name": "recording_2.txt", "recorded_at": "2026-10-29T11:44:43-04:00", "chars": 19702, "text": LONG}, {"id": "t-b2", "name": "recording_3.txt", "recorded_at": "2026-10-29T12:16:03-04:00", "chars": 12070, "text": XSS + "\n\nPart two: ski rental again."}]}
+
+    def page(hash_, width=1100, height=900, token=True, status=200):
+        ctx = browser.new_context(viewport={"width": width, "height": height}, service_workers="block")
+        if token: ctx.add_init_script("try{localStorage.setItem('muse-human-token','fake-human-token-0123456789')}catch(e){}")
+        ctx.add_init_script("window.addEventListener('unhandledrejection', function (e) { window.__rej = String((e.reason && (e.reason.stack || e.reason)) || 'rejected'); });")
+        pg = ctx.new_page(); errors, reqs = [], []
+        pg.on("pageerror", lambda e: errors.append(str(e))); pg.on("request", lambda r: reqs.append(r.url))
+        def handler(route):
+            if status != 200: route.fulfill(status=status, content_type="application/json", body="{}"); return
+            body = OV if route.request.url.rstrip("/").endswith("/api/lectures") else DET
+            route.fulfill(status=200, content_type="application/json", body=_j.dumps(body))
+        pg.route(re.compile(r".*/api/lectures(/[^?]*)?(\?.*)?$"), handler)
+        pg.goto(base + "/#" + hash_, wait_until="load"); pg.wait_for_timeout(1500)
+        return ctx, pg, errors, reqs
+
+    ctx, pg, errors, reqs = page("home")
+    rec("lectures: the tab exists, and nothing about lectures is requested until it is opened", pg.evaluate("() => !!document.querySelector('#nav a[data-view=lectures]')") and not any("/_ui/lectures.js" in u or "/api/lectures" in u for u in reqs), [u for u in reqs if "lectures" in u][:3])
+    ctx.close()
+
+    ctx, pg, errors, reqs = page("lectures")
+    r = pg.evaluate("""() => ({cur: document.querySelector('#nav a[aria-current=page]').textContent, text: document.getElementById('lectures-body').innerText,
+        rows: document.querySelectorAll('#lectures-body .lec-row').length, over: document.documentElement.scrollWidth > innerWidth + 1})""")
+    rec("lectures: the list shows the course, its classes newest first, and what is waiting to be filed", r["cur"] == "Lectures" and "LECTURES-FIXTURE Algorithm" in r["text"] and r["rows"] == 3 and r["text"].index("2026-11-05") < r["text"].index("2026-10-29") and "Waiting to be filed" in r["text"], r)
+    rec("lectures: the list page has no page errors and does not scroll sideways", not errors and not r["over"], errors[:2])
+    pg.click("#lectures-body .lec-row >> nth=1")
+    try:
+        pg.wait_for_selector("#lectures-body .lec-text", timeout=10000)
+    except Exception:
+        rec("lectures: a class opens as a reader", False, {"body": pg.inner_text("#lectures-body")[:300], "hash": pg.evaluate("() => location.hash"), "errors": errors[:3], "rejected": pg.evaluate("() => window.__rej || null"), "dialog": pg.evaluate("() => !!document.querySelector('#muse-actions-root .ma-box')"), "reqs": [u for u in reqs if "lectures" in u][-4:]})
+        ctx.close(); return
+    pg.wait_for_timeout(300)
+    d = pg.evaluate("""() => { const b = document.getElementById('lectures-body');
+        return {hash: location.hash, title: b.querySelector('.lec-title') && b.querySelector('.lec-title').textContent, strong: b.querySelectorAll('.lec-md strong').length, code: b.querySelectorAll('.lec-md code').length,
+                table: b.querySelectorAll('.lec-md table td').length, li: b.querySelectorAll('.lec-md li').length, parts: [...b.querySelectorAll('.lec-h')].map(e => e.textContent),
+                badEl: b.querySelectorAll('img, script, iframe, style, [onerror]').length, xss: typeof window.__x, jsLink: b.querySelectorAll('a[href^="javascript"]').length,
+                okLink: b.querySelectorAll('a[href^="https://example.com"]').length, literal: b.innerText.indexOf('<img src=x onerror') >= 0 && b.innerText.indexOf('<script>window.__x=2</script>') >= 0}; }""")
+    rec("lectures: a class opens as a reader with the title, the Markdown summary (list, bold, code, table) and each part in order",
+        d["hash"].startswith("#lecture=") and "LECTURES-FIXTURE Algorithm" in (d["title"] or "") and d["strong"] >= 1 and d["code"] >= 1 and d["table"] >= 1 and d["li"] >= 2 and len(d["parts"]) == 3 and d["parts"][1].startswith("Part 1 of 2"), d)
+    rec("lectures: text inside a summary or transcript can never run or add elements (no img/script/iframe, no javascript: link) and shows as plain text", d["badEl"] == 0 and d["xss"] == "undefined" and d["jsLink"] == 0 and d["okLink"] == 1 and d["literal"], d)
+    pg.fill(".lec-input", "ski rental"); pg.wait_for_timeout(500)
+    s1 = pg.evaluate("() => ({marks: document.querySelectorAll('.lec-text mark').length, hits: document.querySelector('.lec-hits').textContent, cur: document.querySelectorAll('.lec-text mark.cur').length})")
+    pg.press(".lec-input", "Enter"); pg.wait_for_timeout(200)
+    s2 = pg.evaluate("() => document.querySelector('.lec-hits').textContent")
+    rec("lectures: search finds every match across the parts, marks the current one and Enter moves to the next", s1["marks"] == 11 and s1["hits"].startswith("1 / 11") and s1["cur"] == 1 and s2.startswith("2 / 11"), (s1, s2))
+    rec("lectures: no page errors while reading", not errors, errors[:2])
+    pg.click(".lec-back"); pg.wait_for_selector("#lectures-body .lec-row", timeout=10000)
+    rec("lectures: the back link returns to the list", pg.evaluate("() => document.querySelectorAll('#lectures-body .lec-row').length") == 3)
+    ctx.close()
+
+    ctx, pg, errors, reqs = page("lecture=t-bbb", width=390, height=844)
+    pg.wait_for_selector("#lectures-body .lec-text", timeout=10000)
+    m = pg.evaluate("() => ({over: document.documentElement.scrollWidth > innerWidth + 1, find: !!document.querySelector('.lec-input'), text: document.querySelectorAll('.lec-text p').length})")
+    rec("lectures: at phone width the reader does not scroll sideways", not m["over"] and m["find"] and m["text"] > 0 and not errors, (m, errors[:2]))
+    ctx.close()
+
+    ctx, pg, errors, reqs = page("lectures", token=False)
+    pg.click(".lec-btn"); pg.wait_for_timeout(500)
+    rec("lectures: a device without the token is asked for it (a dialog), not shown an error", pg.evaluate("() => !!document.querySelector('#muse-actions-root .ma-box')") and not errors, errors[:2])
+    ctx.close()
+
+    ctx, pg, errors, reqs = page("lectures", status=401)
+    rec("lectures: a rejected token is forgotten and asked for again", pg.evaluate("() => localStorage.getItem('muse-human-token')") is None and pg.evaluate("() => !!document.querySelector('#muse-actions-root .ma-box')"), errors[:2])
+    ctx.close()
+
+
+def wall_checks(browser, base, mtoken, htoken, out):
+    now = datetime.now(timezone.utc); iso = lambda d: d.isoformat(timespec="seconds")
+    state = lambda: call(base, "/api/state")[1]
+    long_title = "WALL-FIXTURE LoRA Balance and self-evolving agents: a data-mixing validation study"
+    summary = "\n\n".join("Paragraph %d of the plan: the method, the baselines and what the ablation has to show before the abstract can be written." % i for i in range(1, 15))
+    s_up, _ = call(base, "/api/update", "POST", {
+        "threads": [{"id": "wl-dense", "title": long_title, "area": "research", "status": "active", "stage": "Drafting", "stages": ["Scoping", "Drafting", "Experiments", "Writing", "Submitted"], "summary": summary, "next_step": "Write the problem formulation"},
+                    {"id": "wl-sparse", "title": "WALL-FIXTURE Sparse thread", "area": "life", "status": "active"},
+                    {"id": "wl-ns", "title": "WALL-FIXTURE Next step only", "area": "career", "status": "active", "next_step": "Call the lab to confirm the slot (they close at 17:00; ask for Friday); then email the draft; then book the room"}],
+        "projects": [{"id": "wl-p", "name": "WALL-FIXTURE project", "thread": "wl-dense", "status": "active", "blockers": "Waiting for the ablation numbers from the cluster queue"}],
+        "queue": [{"id": "wl-q1", "title": "WALL-FIXTURE write the problem formulation", "thread": "wl-dense", "priority": "p1", "status": "active", "note": "Start with the loss definition; keep it to one page"},
+                  {"id": "wl-q2", "title": "WALL-FIXTURE run baseline B", "thread": "wl-dense", "status": "todo"},
+                  {"id": "wl-q3", "title": "WALL-FIXTURE ablation table", "thread": "wl-dense", "status": "blocked"},
+                  {"id": "wl-q4", "title": "WALL-FIXTURE reviewer reply", "thread": "wl-dense", "status": "waiting", "note": "asked on Monday"}] +
+                 [{"id": "wl-qx%d" % i, "title": "WALL-FIXTURE filler task %d" % i, "thread": "wl-dense", "status": "todo"} for i in range(5)],
+        "journal": [{"message": "WALL-FIXTURE decided: two baselines only (LoRA-merge and replay)", "kind": "decision", "thread": "wl-dense"},
+                    {"message": "WALL-FIXTURE decided: three benchmarks, no human evaluation", "kind": "decision", "thread": "wl-dense"},
+                    {"message": "WALL-FIXTURE decided: target the January cycle, not a workshop", "kind": "decision", "thread": "wl-dense"},
+                    {"message": "WALL-FIXTURE decided: drop the fourth benchmark", "kind": "decision", "thread": "wl-dense"},
+                    {"message": "WALL-FIXTURE outlined the baselines; the ablation table is still empty", "kind": "note", "thread": "wl-dense"},
+                    {"message": "WALL-FIXTURE Call the lab to confirm the slot (they close at 17:00; ask for Friday)", "kind": "note", "thread": "wl-ns"},
+                    {"message": "\u770b\u677f Week view refreshed (WALL-FIXTURE housekeeping)", "kind": "observed", "thread": "wl-ns"}],
+        "inbox": [{"id": "wl-in", "title": "WALL-FIXTURE which baseline set", "kind": "decision", "status": "open", "options": ["Set A", "Set B"], "thread": "wl-dense"},
+                  {"id": "wl-alert", "title": "WALL-FIXTURE secret alert title", "kind": "alert", "status": "open", "sensitive": True}],
+        "schedule": [{"id": "wl-ev", "title": "WALL-FIXTURE lab meeting", "start": iso(now + timedelta(minutes=10)), "end": iso(now + timedelta(minutes=70)), "status": "confirmed"}],
+        "deadlines": [{"id": "wl-dx", "title": "WALL-FIXTURE unrelated deadline", "due": iso(now + timedelta(hours=2)), "status": "open"}],
+        "focus": {"title": "WALL-FIXTURE Method design", "reason": "Lock the method so the ablations can run against a fixed design.", "project": "wl-dense", "task": "wl-q2"}}, mtoken)
+    rec("wall: fixture data accepted", s_up == 200)
+    call(base, "/api/action", "POST", {"type": "choose", "section": "inbox", "id": "wl-in", "params": {"option": "Set B"}}, htoken)
+    before = state(); focus0 = before["focus"]; thread0 = [t for t in before["threads"] if t["id"] == "wl-dense"][0]
+    click = {"type": "wall_show", "section": "threads", "id": "wl-dense"}
+    rec("wall: only the human token can set it by click", call(base, "/api/action", "POST", click)[0] == 401 and call(base, "/api/action", "POST", click, mtoken)[0] == 401)
+    s_click, _ = call(base, "/api/action", "POST", click, htoken); st = state()
+    rec("wall: a click sets it at once and is not a request to Muse", s_click == 200 and st["wall"]["mode"] == "focus" and st["wall"]["thread"] == "wl-dense" and st["unseen_actions"] == before["unseen_actions"], st["wall"])
+    rec("wall: choosing what to show changes no commitment (the recommended focus and the thread are untouched)",
+        st["focus"] == focus0 and [t for t in st["threads"] if t["id"] == "wl-dense"][0] == thread0)
+    JS = """() => { const q = id => document.getElementById(id); const t = id => (q(id) ? q(id).innerText : ''); const vis = id => { const e = q(id); return !!e && !e.hidden && getComputedStyle(e).display !== 'none'; };
+      const r = id => { const b = q(id).getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)]; };
+      return {focusShown: vis('focus-main'), overHidden: q('over-main').hidden, headerShown: getComputedStyle(document.querySelector('header')).display !== 'none',
+        title: t('f-title'), sub: vis('f-sub') ? t('f-sub') : null, lead: vis('f-lead') ? t('f-lead') : null, nowShown: vis('f-now'), act: t('f-act'), why: t('f-why'), nowKind: q('f-now').getAttribute('data-kind'), nowLabel: (q('f-now').querySelector('.lab span') || {}).innerText || '', nowRef: q('f-now').getAttribute('data-ref'),
+        side: t('f-side'), sideKids: q('f-side').children.length, sideOver: q('f-side').scrollHeight > q('f-side').clientHeight + 1, heroOver: q('f-hero').scrollHeight > q('f-hero').clientHeight + 1,
+        resume: vis('f-resume') ? t('f-resume') : null, auto: vis('f-auto') ? t('f-auto') : null, proposed: vis('proposed') ? t('proposed') : null, overShown: !q('over-main').hidden, stage: q('f-stage').textContent, chkCount: (document.querySelector('#f-side .chk-count') || {}).innerText || '',
+        chk: [...document.querySelectorAll('#f-side .chk-row:not(.chk-more)')].map(e => ({cls: e.className, txt: e.innerText})), urgent: vis('f-urgent') ? t('f-urgent') : null, calm: t('f-calm'), decItems: [...document.querySelectorAll('#f-side .dec li')].map(e => e.innerText),
+        sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight, iw: innerWidth, ih: innerHeight, nowBox: vis('f-now') ? r('f-now') : null, footBox: r('f-calm'), sideBox: r('f-side'), all: q('focus-main').innerText}; }"""
+    def monitor(w, hgt, tag, shot=None):
+        ctx = browser.new_context(viewport={"width": w, "height": hgt}, service_workers="block"); pg = ctx.new_page()
+        errs, methods = [], []; origin = re.match(r"https?://[^/]+", base).group(0)
+        pg.on("console", lambda m: errs.append(m.text) if m.type in ("error", "warning") else None)
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("request", lambda r: methods.append(r.method) if r.url.startswith(origin) else None)
+        pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(2500)
+        r = pg.evaluate(JS)
+        if shot: os.makedirs(out, exist_ok=True); pg.screenshot(path=os.path.join(out, shot))
+        ctx.close(); return r, errs, methods
+    for w, hgt in ((1920, 1080), (1366, 768)):
+        r, errs, methods = monitor(w, hgt, "dense", "monitor-focus-dense-%d.png" % w if w == 1920 else None)
+        tag = "wall/dense/%dx%d" % (w, hgt)
+        rec("%s: the whole screen is the thread; global counts are gone" % tag, r["focusShown"] and r["overHidden"] and not r["headerShown"], r["all"][:80])
+        rec("%s: the hero is the stable thread name and the changing focus is the subtitle under it" % tag, r["title"] == long_title and r["sub"] == "WALL-FIXTURE Method design" and r["lead"] and "Lock the method" in r["lead"], (r["title"][:60], r["sub"]))
+        rec("%s: one primary action, from the linked task (an entry point, nothing is started)" % tag, r["nowShown"] and r["act"] == "WALL-FIXTURE run baseline B" and r["nowKind"] == "task" and r["nowRef"] == "queue:wl-q2", (r["act"], r["nowRef"]))
+        rec("%s: decisions show who decided and when; blockers are shown as recorded" % tag,
+            1 <= len(r["decItems"]) <= 2 and all(re.search(r"[A-Z][a-z]{2} \d+ . (Muse|you)", d) for d in r["decItems"]) and any("Set B" in d and "you" in d for d in r["decItems"]) and "Waiting for the ablation numbers from the cluster queue" in r["side"], r["decItems"])
+        rec("%s: the stages show as a stepper: where it stands and what comes next" % tag, "Drafting" in r["stage"] and re.search(r"stage 2 of 5", r["stage"], re.I) and "Experiments" in r["stage"], r["stage"])
+        cur = [c for c in r["chk"] if " cur" in c["cls"]]
+        rec("%s: the right side is one checklist with a count, exactly one current step (the linked task), and waiting/blocked steps marked" % tag,
+            re.match(r"^\d+ of \d+ done$", r["chkCount"]) is not None and len(cur) == 1 and "run baseline B" in cur[0]["txt"]
+            and any("wait" in c["cls"] and "waiting" in c["txt"] for c in r["chk"]) and any("block" in c["cls"] and "blocked" in c["txt"] for c in r["chk"]), (r["chkCount"], [c["txt"][:40] for c in r["chk"]][:6]))
+        rec("%s: nothing is invented (no estimates, materials or impact claims)" % tag, not re.search(r"Material|about \d+ ?min|unblocks|blocks §|undefined|null", r["all"]), r["all"][:200])
+        rec("%s: an unrelated event about to start may break in, and says so" % tag, r["urgent"] and "lab meeting" in r["urgent"].lower() and "Nothing urgent" not in r["calm"], (r["urgent"], r["calm"]))
+        rec("%s: the alert pill and the calm status never appear together" % tag, bool(r["urgent"]) != ("Nothing urgent" in r["calm"]), (r["urgent"], r["calm"]))
+        rec("%s: dense content fits: no scrolling, nothing cut in half, nothing overlaps" % tag, r["sw"] <= r["iw"] and r["sh"] <= r["ih"] and not r["sideOver"] and not r["heroOver"] and r["nowBox"][3] < r["footBox"][1] and r["sideBox"][3] <= r["ih"], (r["nowBox"], r["footBox"], r["sideBox"]))
+        rec("%s: read-only, only GET requests, no console errors" % tag, all(m == "GET" for m in methods) and not errs, errs[:2])
+    # what the human picks beats what Muse recommends
+    call(base, "/api/action", "POST", {"type": "wall_show", "section": "threads", "id": "wl-dense", "params": {"task": "wl-q1"}}, htoken)
+    r, errs, methods = monitor(1920, 1080, "picked")
+    rec("wall: a task the human picked beats Muse's recommended one, and its recorded priority, plan and note are shown", r["act"] == "WALL-FIXTURE write the problem formulation" and "P1" in r["why"] and "Start with the loss definition" in r["why"], (r["act"], r["why"]))
+    # a thread with only a recorded next step: shown as what it is, not as an instruction
+    call(base, "/api/action", "POST", {"type": "wall_show", "section": "threads", "id": "wl-ns"}, htoken)
+    r, errs, methods = monitor(1920, 1080, "nextstep")
+    rec("wall: a recorded next step is labelled 'Next step', not 'Do this now'", r["nowShown"] and r["act"] == "Call the lab to confirm the slot (they close at 17:00; ask for Friday)" and "then email the draft" in r["why"] and r["nowKind"] == "next_step" and "next step" in r["nowLabel"].lower() and "do this" not in r["nowLabel"].lower(), (r["act"], r["nowLabel"]))
+    rec("wall: 'where you left off' skips Muse's housekeeping notes and never just repeats what is on screen", r["resume"] is None, r["resume"])
+    # sparse thread: only the name exists, so only the name is shown
+    st_q = state(); t_now = time.time()                       # clear what could count as urgent, so the calm status can be tested honestly
+    quiet = {k: v for k, v in (("schedule", [{"id": e["id"], "delete": True} for e in st_q["schedule"] if e.get("when_ts") and -300 < e["when_ts"] - t_now < 900]),
+                               ("deadlines", [{"id": d["id"], "delete": True} for d in st_q["deadlines"] if d.get("status") == "open" and d.get("when_ts") and 0 < d["when_ts"] - t_now < 3 * 3600])) if v}
+    if quiet: call(base, "/api/update", "POST", quiet, mtoken)
+    call(base, "/api/action", "POST", {"type": "wall_show", "section": "threads", "id": "wl-dense"}, htoken)
+    r, errs, methods = monitor(1920, 1080, "sensitive")
+    rec("wall: an open sensitive alert may interrupt, but its words never appear on the wall", (r["urgent"] or "").startswith("An alert needs you") and "secret alert title" not in r["all"], (r["urgent"],))
+    for i in st_q["inbox"]:
+        if i.get("kind") == "alert" and i.get("status") in (None, "open"): call(base, "/api/action", "POST", {"type": "ack", "section": "inbox", "id": i["id"], "sensitive_ack": True}, htoken)
+    call(base, "/api/action", "POST", {"type": "wall_show", "section": "threads", "id": "wl-sparse"}, htoken)
+    for w, hgt in ((1920, 1080), (1366, 768)):
+        r, errs, methods = monitor(w, hgt, "sparse", "monitor-focus-sparse-%d.png" % w if w == 1920 else None)
+        tag = "wall/sparse/%dx%d" % (w, hgt)
+        rec("%s: a thread with only a name shows only the name (no subtitle, action, side, notes)" % tag,
+            r["title"] == "WALL-FIXTURE Sparse thread" and r["sub"] is None and r["lead"] is None and not r["nowShown"] and r["sideKids"] == 0 and r["resume"] is None and not re.search(r"undefined|null", r["all"]), r["all"][:160])
+        rec("%s: the status is honest and calm when nothing is urgent, and it fits" % tag, "Nothing urgent elsewhere" in r["calm"] and r["urgent"] is None and r["sw"] <= r["iw"] and r["sh"] <= r["ih"], r["calm"])
+    # the dashboard shows what is on the wall and a real click takes it back
+    posts = []; ctx, pg, st2 = open_page(browser, "desktop", base, htoken, posts)
+    pg.wait_for_timeout(1500)
+    r = pg.evaluate("""() => { const c = document.getElementById('wall-chip'); return {shown: !c.hidden, txt: c.innerText, btn: !!c.querySelector('[data-act=wall_clear]')}; }""")
+    rec("wall/dashboard: the header says what is on the wall, with a way back", r["shown"] and "WALL-FIXTURE Sparse thread" in r["txt"] and r["btn"], r)
+    pg.click("#wall-chip [data-act=wall_clear]"); pg.wait_for_timeout(2500)
+    rec("wall/dashboard: a real click on 'Back to overview' clears it", state()["wall"]["mode"] == "overview" and not st2["bad_requests"], (posts[:1], st2["bad_requests"][:2]))
+    pg.evaluate("location.hash='#thread=wl-dense'"); pg.wait_for_timeout(1500)
+    rec("wall/dashboard: the thread card offers 'Show on wall'", pg.evaluate("!!document.querySelector('#thread-wl-dense [data-act=wall_show]')"))
+    pg.click("#thread-wl-dense [data-act=wall_show]"); pg.wait_for_timeout(2500)
+    rec("wall/dashboard: that button sets it", state()["wall"].get("thread") == "wl-dense")
+    ctx.close()
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, service_workers="block"); pg = ctx.new_page()
+    call(base, "/api/update", "POST", {"wall": {"mode": "overview"}}, mtoken)
+    pg.goto(base + "/static/monitor.html", wait_until="load"); pg.wait_for_timeout(2200)
+    rec("wall: back to the overview, the ambient mode is untouched", pg.evaluate("!document.getElementById('over-main').hidden && document.getElementById('focus-main').hidden && getComputedStyle(document.querySelector('header')).display !== 'none'"))
+    ctx.close()
+    s_m2, _ = call(base, "/api/update", "POST", {"wall": {"mode": "focus", "thread": "wl-dense"}}, mtoken)
+    rec("wall: Muse can put a thread on the wall with its own token; an unknown thread is refused", s_m2 == 200 and call(base, "/api/update", "POST", {"wall": {"mode": "focus", "thread": "no-such"}}, mtoken)[0] == 422)
+    call(base, "/api/update", "POST", {"wall": {"mode": "overview"}}, mtoken)
+    # a confirmed commitment takes the screen by itself; a suggestion never does; what the human chose always wins
+    t0 = datetime.now(timezone.utc); ev = lambda i, title, a, b, status="confirmed", thread="wl-sparse": {"id": i, "title": title, "start": iso(t0 + timedelta(minutes=a)), "end": iso(t0 + timedelta(minutes=b)), "status": status, **({"thread": thread} if thread else {})}
+    call(base, "/api/update", "POST", {"schedule": [ev("wl-blk-now", "WALL-FIXTURE block now", -2, 60)]}, mtoken)
+    r, errs, methods = monitor(1920, 1080, "auto")
+    rec("wall/auto: a confirmed event linked to a thread takes the screen by itself, and says so", r["focusShown"] and r["title"] == "WALL-FIXTURE Sparse thread" and r["auto"] and "wall-fixture block now" in r["auto"].lower() and "now" in r["auto"].lower().split("\u00b7")[-1], (r["title"], r["auto"]))
+    call(base, "/api/action", "POST", {"type": "wall_show", "section": "threads", "id": "wl-dense"}, htoken)
+    r, errs, methods = monitor(1920, 1080, "manual-wins")
+    rec("wall/auto: what the human chose always wins over an automatic switch", r["focusShown"] and r["title"] == long_title and r["auto"] is None, (r["title"][:40], r["auto"]))
+    call(base, "/api/action", "POST", {"type": "wall_clear", "section": "threads", "id": "wl-dense"}, htoken)
+    call(base, "/api/update", "POST", {"schedule": [{"id": "wl-blk-now", "delete": True}]}, mtoken)
+    call(base, "/api/update", "POST", {"schedule": [
+        ev("wl-blk-ended", "WALL-FIXTURE ended", -90, -30), ev("wl-blk-short", "WALL-FIXTURE short", -2, 10), ev("wl-blk-long", "WALL-FIXTURE long", -60, 240),
+        ev("wl-blk-free", "WALL-FIXTURE unlinked", -2, 60, thread=None), ev("wl-blk-cancel", "WALL-FIXTURE cancelled", -2, 60, status="cancelled"),
+        ev("wl-blk-tent", "WALL-FIXTURE proposed block", 60, 150, status="tentative", thread="wl-dense")]}, mtoken)
+    r, errs, methods = monitor(1920, 1080, "proposed")
+    rec("wall/auto: ended, too short, too long, unlinked and cancelled events never take the screen", r["overShown"] and not r["focusShown"] and r["auto"] is None, (r["overShown"], r["auto"]))
+    rec("wall/auto: a suggestion (tentative block) is only shown as proposed, never acted on", bool(r["proposed"]) and "PROPOSED" in r["proposed"] and "LoRA Balance" in r["proposed"] and r["overShown"], r["proposed"])
+    call(base, "/api/update", "POST", {"schedule": [{"id": i, "delete": True} for i in ("wl-blk-ended", "wl-blk-short", "wl-blk-long", "wl-blk-free", "wl-blk-cancel", "wl-blk-tent")]}, mtoken)
 
 
 def long_summary_checks(browser, base, htoken):
@@ -632,7 +1068,7 @@ def home_lite_checks(browser, base, mtoken, htoken):
         rec("compat: old link %s opens Home (no Areas page, no error)" % old, ok and not st["errors"], "; ".join(st["errors"]))
         ctx.close()
     ctx, pg, st = open_page(browser, "desktop", base, htoken, posts)
-    rec("compat: navigation has no separate Areas entry", "Areas" not in pg.inner_text("#nav") and pg.inner_text("#nav").split() == ["Home", "Week", "Timeline", "Papers", "Log", "System"], pg.inner_text("#nav"))
+    rec("compat: navigation has no separate Areas entry", "Areas" not in pg.inner_text("#nav") and pg.inner_text("#nav").split() == ["Home", "Week", "Timeline", "Papers", "Lectures", "Log", "System"], pg.inner_text("#nav"))
     # --- every non-system thread is reachable from Home
     api_threads = [t for t in call(base, "/api/state")[1]["threads"] if t.get("area") != "system" and not t["id"].startswith("zz-")]
     dom = pg.evaluate("[...document.querySelectorAll('#matters details.thread')].map(e => e.id)")
@@ -912,6 +1348,13 @@ def run(a, base):
         week_checks(browser, base)
         negation_checks(browser, base, a.token, a.human_token)
         context_checks(browser, base, a.token, a.chronicle_token, a.human_token)
+        work_checks(browser, base, a.token, a.chronicle_token)
+        wall_checks(browser, base, a.token, a.human_token, a.out)
+        lines_checks(browser, base, a.token)
+        overview_dedupe_checks(browser, base, a.token)
+        health_checks(browser, base, a.token)
+        compute_checks(browser, base)
+        lectures_checks(browser, base)
         rec("API: unauthenticated write still rejected after tests", call(base, "/api/update", "POST", {"heartbeat": True})[0] == 401)
         browser.close()
 

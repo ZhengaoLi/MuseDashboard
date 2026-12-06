@@ -11,6 +11,12 @@ import time as _time
 from datetime import date, datetime, timedelta, timezone
 
 from . import trajectory as traj
+from . import wall
+from . import work
+from . import health
+from . import research
+from . import compute
+from . import transcripts
 from .schema import AREAS, LOCAL, SECTIONS, JournalEntry, PaperSource, to_ts
 
 _write_lock = threading.Lock()
@@ -30,6 +36,13 @@ CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT
 CREATE TABLE IF NOT EXISTS context_events(id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT UNIQUE NOT NULL, source TEXT NOT NULL,
   type TEXT NOT NULL, place TEXT NOT NULL, observed_ts REAL NOT NULL, observed_at TEXT NOT NULL, received_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS context_events_obs ON context_events(observed_ts);
+CREATE TABLE IF NOT EXISTS research_scans(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT, digest TEXT, journaled INTEGER NOT NULL DEFAULT 0, changes TEXT);
+CREATE TABLE IF NOT EXISTS research_flags(key TEXT PRIMARY KEY, experiment TEXT, code TEXT, severity TEXT, detail TEXT, first_seen TEXT, last_seen TEXT, origin TEXT, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS research_index_store(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS transcripts(id TEXT PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL UNIQUE, recorded_at TEXT NOT NULL, basis TEXT NOT NULL, chars INTEGER NOT NULL, suggestions TEXT NOT NULL DEFAULT '[]', text TEXT NOT NULL, received_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', label TEXT, kind TEXT, session_date TEXT, event_id TEXT, summary TEXT, filed_at TEXT);
+CREATE INDEX IF NOT EXISTS transcripts_status ON transcripts(status, recorded_at);
+CREATE TABLE IF NOT EXISTS compute_status(id INTEGER PRIMARY KEY CHECK(id = 1), received_at TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS work_days(date TEXT NOT NULL, device TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(date,device));
 CREATE TABLE IF NOT EXISTS action_results(action_id INTEGER PRIMARY KEY, status TEXT NOT NULL, note TEXT, ts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, corr TEXT, ts TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
   section TEXT, target TEXT, thread TEXT, action_id INTEGER, data TEXT NOT NULL);
@@ -84,6 +97,9 @@ def init_db():
     if "request_id" not in acols:                    # v2.1 additive migration
         conn.execute("ALTER TABLE actions ADD COLUMN request_id TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS actions_req ON actions(request_id) WHERE request_id IS NOT NULL")
+    tcols = {r["name"] for r in conn.execute("PRAGMA table_info(transcripts)")}
+    if "merged_into" not in tcols:                   # v3.8 additive migration: another recording of the same class
+        conn.execute("ALTER TABLE transcripts ADD COLUMN merged_into TEXT")
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(journal)")}
     for c in ("title", "area", "thread"):          # v2 additive migration (existing rows keep NULLs)
         if c not in cols:
@@ -352,6 +368,12 @@ def _apply(conn, req, idem_key, h):
         raise ApiError(422, "validation_error", "update rejected; nothing was applied", errors)
 
     jn = 0
+    if "wall" in req.model_fields_set and req.wall is not None:
+        try:
+            _wall_apply(conn, req.wall.mode, req.wall.thread, req.wall.task, "muse", _time.time())
+            out["updated"].append("wall")
+        except ApiError as e:
+            errors.append({"path": "wall", "msg": e.message})
     if req.journal is not None:
         entries = req.journal if isinstance(req.journal, list) else [req.journal]
         for e in entries:
@@ -428,13 +450,21 @@ def _check_refs(conn, errors, touched, deleted):
         m = d.get("merged_into")
         if m and (m == rid or not conn.execute("SELECT 1 FROM records WHERE section=? AND id=?", (sec, m)).fetchone()):
             errors.append({"path": "%s.%s.merged_into" % (sec, rid), "msg": "merged_into must be another existing id in the same section"})
+        if sec == "queue" and d.get("line"):
+            ln = conn.execute("SELECT data FROM records WHERE section='lines' AND id=?", (d["line"],)).fetchone()
+            if not ln:
+                errors.append({"path": "queue.%s.line" % rid, "msg": "unknown line '%s' (create it in `lines` first)" % d["line"]})
+            elif d.get("thread") and json.loads(ln["data"]).get("thread") != d["thread"]:
+                errors.append({"path": "queue.%s.line" % rid, "msg": "line '%s' belongs to another thread; a task and its line must share the thread" % d["line"]})
+        if sec == "lines" and d.get("status") in ("parked", "dead") and not d.get("why"):
+            errors.append({"path": "lines.%s.why" % rid, "msg": "say why the line is %s (one sentence): that is the pivot record" % d["status"]})
         if sec == "threads" and d.get("stage") and d.get("stages") and d["stage"] not in d["stages"]:
             errors.append({"path": "threads.%s.stage" % rid, "msg": "stage must be one of its stages"})
     for sec, rid in sorted(deleted):
         for other in SECTIONS:
             for r in conn.execute("SELECT id,data FROM records WHERE section=?", (other,)):
                 d = json.loads(r["data"])
-                if (sec == "threads" and d.get("thread") == rid) or (other == sec and d.get("merged_into") == rid):
+                if (sec == "threads" and d.get("thread") == rid) or (other == sec and d.get("merged_into") == rid) or (sec == "lines" and other == "queue" and d.get("line") == rid):
                     errors.append({"path": "%s.%s" % (sec, rid), "msg": "cannot delete: still referenced by %s:%s" % (other, r["id"])}); break
 
 
@@ -510,12 +540,44 @@ def _validate_ui_action(conn, req, thread):
     return out, bool(ua.get("sensitive"))
 
 
+def _wall_target(conn, thread, task):
+    """The thread (and optional task) a wall display may show; raises ApiError otherwise."""
+    row = conn.execute("SELECT data FROM records WHERE section='threads' AND id=?", (thread,)).fetchone()
+    if not row:
+        raise ApiError(404, "not_found", "no such threads record '%s'" % thread)
+    t = json.loads(row["data"])
+    if t.get("status") in ("done", "dropped"):
+        raise ApiError(422, "validation_error", "that thread is already archived")
+    if task and not conn.execute("SELECT 1 FROM records WHERE section='queue' AND id=?", (task,)).fetchone():
+        raise ApiError(404, "not_found", "no such queue record '%s'" % task)
+    return t
+
+
+def _wall_apply(conn, mode, thread, task, by, now_ts):
+    """Set or clear the wall state inside the caller's transaction and log it. Returns the new /api/state view."""
+    ts = datetime.fromtimestamp(now_ts, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    if mode == "focus":
+        _wall_target(conn, thread, task)
+        d = wall.store(conn, thread, task, by, now_ts)
+        traj.emit(conn, ts, "wall:%d" % int(now_ts * 1000), "wall.set", by, {"thread": thread, "task": task, "expires_at": d["expires_at"]}, "threads", thread, thread)
+    else:
+        if wall.drop(conn):
+            traj.emit(conn, ts, "wall:%d" % int(now_ts * 1000), "wall.clear", by, {}, None, None)
+    return wall.view(conn, now_ts)
+
+
 def apply_action(req):
     """A human click: change one record's state and log it. One-off by definition (never a stored preference)."""
     with _write_lock:
         conn = connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            if req.type in ("wall_show", "wall_clear"):      # display state only: applied at once, not a request to Muse, no `actions` row
+                if req.section != "threads":
+                    raise ApiError(422, "validation_error", "the wall shows a thread")
+                v = _wall_apply(conn, "focus" if req.type == "wall_show" else "overview", req.id, (req.params or {}).get("task"), "human", _time.time())
+                conn.execute("COMMIT")
+                return {"ok": True, "wall": v, "changed": True}
             if req.request_id:                               # exact retry of the same click: same action, no new effect
                 ex = conn.execute("SELECT id,ts FROM actions WHERE request_id=?", (req.request_id,)).fetchone()
                 if ex:
@@ -622,7 +684,7 @@ _PSTAT = {"active": 0, "blocked": 1, "planned": 2, "paused": 3, "unknown": 4, "d
 
 
 CONTEXT_TTL_MIN = int(os.environ.get("CONTEXT_TTL_MINUTES", "30"))
-MAX_FUTURE_S, MAX_PAST_S, DEDUPE_S, KEEP_DAYS = 120, 48 * 3600, 600, 30
+MAX_FUTURE_S, MAX_PAST_S, DEDUPE_S, KEEP_DAYS = 120, 48 * 3600, 30, 30
 
 
 def _utc(ts):
@@ -644,7 +706,9 @@ def apply_context_event(norm):
         try:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM context_events WHERE event_key=?", (key,)).fetchone() or \
-               conn.execute("SELECT 1 FROM context_events WHERE type=? AND place=? AND ABS(observed_ts-?)<?", (norm["type"], norm["place"], ots, DEDUPE_S)).fetchone():
+               conn.execute("SELECT 1 FROM context_events a WHERE a.type=? AND a.place=? AND ABS(a.observed_ts-?)<? AND NOT EXISTS "      # same event close in time is a repeat ...
+                            "(SELECT 1 FROM context_events b WHERE b.place=a.place AND b.type<>a.type AND b.observed_ts BETWEEN MIN(a.observed_ts,?) AND MAX(a.observed_ts,?))",
+                            (norm["type"], norm["place"], ots, DEDUPE_S, ots, ots)).fetchone():                                              # ... unless the opposite event happened in between (left, then came back)
                 conn.execute("ROLLBACK")
                 return {"ok": True, "stored": False, "duplicate": True}
             latest = conn.execute("SELECT MAX(observed_ts) m FROM context_events").fetchone()["m"]
@@ -701,6 +765,8 @@ def get_state(journal_limit=100):
             if d.get("kind") != "day" and (d.get("rec_date") or "") >= cutoff:
                 state["papers"].append({"id": r["id"], "title": d.get("title"), "rec_date": d.get("rec_date"), "status": d.get("status", "recommended")})
         state["context"] = _context_state(conn, now)
+        state["wall"] = wall.view(conn, now)
+        state["work"] = {"days": work.compute_range(conn, local_today() - timedelta(days=6), local_today(), now)}      # last 7 days; /api/work has any range
         state["areas"] = [{"id": a, "label": l} for a, l in AREAS]
         state["human_actions_enabled"] = len(os.environ.get("MUSE_HUMAN_TOKEN", "")) >= 16
         seen = conn.execute("SELECT value FROM meta WHERE key='actions_seen'").fetchone()
@@ -751,6 +817,10 @@ def get_state(journal_limit=100):
             a["when_ts"] = int(to_ts(a["next_run"])) if a.get("next_run") else None
             a["next_run_overdue"] = bool(a.get("next_run") and to_ts(a["next_run"]) < now and a.get("status") != "paused")
         state["automations"].sort(key=lambda a: (not a.get("next_run"), to_ts(a.get("next_run")) or 0, a["name"].lower()))
+        state["health"] = health.compute(state, now)
+        state["research"] = research.summary(conn, now)
+        state["compute"] = compute.summary(conn, now)
+        state["transcripts"] = transcripts.summary(conn)
         state["journal"] = [dict(r) for r in conn.execute(
             "SELECT id,ts,kind,message,title,area,thread FROM journal ORDER BY id DESC LIMIT ?", (journal_limit,))]
         for j in state["journal"]:
@@ -767,5 +837,154 @@ def check_db():
     conn = connect()
     try:
         conn.execute("SELECT 1").fetchone()
+    finally:
+        conn.close()
+
+
+def apply_work_days(days):
+    """Store daily computer-activity aggregates pushed by the Chronicle sync. Observation only: touches nothing else."""
+    with _write_lock:
+        conn = connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            n = work.upsert_days(conn, days, now_iso())
+            conn.execute("COMMIT")
+            return {"ok": True, "stored": n}
+        except Exception:
+            if conn.in_transaction: conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+
+def apply_research_scan(p):
+    """Store one read-only scan of the research repository (research token). Observation only; idempotent per change set."""
+    with _write_lock:
+        conn = connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            out = research.store_scan(conn, p, now_iso())
+            conn.execute("COMMIT")
+            return out
+        except Exception:
+            if conn.in_transaction: conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+
+def apply_compute(p):
+    """Store the latest compute reading (observer token). One row, overwritten; no journal, no events."""
+    with _write_lock:
+        conn = connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            out = compute.store(conn, p, now_iso())
+            conn.execute("COMMIT")
+            return out
+        except Exception:
+            if conn.in_transaction: conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+
+def _tx_write(fn, *a):
+    with _write_lock:
+        conn = connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            out = fn(conn, *a, now_iso())
+            conn.execute("COMMIT")
+            return out
+        except Exception:
+            if conn.in_transaction: conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+
+def apply_transcript(p):
+    """Store one finished transcript (observer token). Idempotent per content hash."""
+    return _tx_write(transcripts.store, p)
+
+
+def list_transcripts(status=None, limit=50):
+    conn = connect()
+    try:
+        return {"transcripts": transcripts.list_(conn, status, limit)}
+    finally:
+        conn.close()
+
+
+def get_transcript(tid):
+    conn = connect()
+    try:
+        d = transcripts.get(conn, tid)
+    finally:
+        conn.close()
+    if d is None:
+        raise ApiError(404, "not_found", "no such transcript")
+    return d
+
+
+def file_transcript(tid, f):
+    d = _tx_write(lambda conn, now: transcripts.file_(conn, tid, f, now))
+    if d is None:
+        raise ApiError(404, "not_found", "no such transcript")
+    return d
+
+
+def lectures_overview():
+    conn = connect()
+    try:
+        return transcripts.lectures(conn)
+    finally:
+        conn.close()
+
+
+def merge_transcript(tid, m):
+    try:
+        return _tx_write(lambda conn, now: transcripts.merge(conn, tid, m, now))
+    except transcripts.MergeError as e:
+        raise ApiError(e.status, e.code, e.message)
+
+
+def unmerge_transcript(tid):
+    d = _tx_write(lambda conn, now: transcripts.unmerge(conn, tid, now))
+    if d is None:
+        raise ApiError(404, "not_found", "no such transcript")
+    return d
+
+
+def get_research(experiment=None, entries=False):
+    conn = connect()
+    try:
+        return research.get(conn, _time.time(), experiment, entries)
+    finally:
+        conn.close()
+
+
+def get_research_brief():
+    conn = connect()
+    try:
+        return research.brief(conn, _time.time())
+    finally:
+        conn.close()
+
+
+def get_research_baseline():
+    conn = connect()
+    try:
+        return research.baseline(conn)
+    finally:
+        conn.close()
+
+
+def get_work(d_from, d_to):
+    conn = connect()
+    try:
+        return {"ok": True, "tz": getattr(LOCAL, "key", str(LOCAL)), "max_open_hours": work.MAX_OPEN_S // 3600,
+                "days": work.compute_range(conn, d_from, d_to, _time.time())}
     finally:
         conn.close()

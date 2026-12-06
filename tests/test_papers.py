@@ -1,4 +1,5 @@
 """Papers: public-metadata recommendations, cross-source de-duplication, a hard daily limit, safe links, light human feedback."""
+import datetime
 import json
 import sqlite3
 
@@ -17,6 +18,8 @@ def c(tmp_path, monkeypatch):
     monkeypatch.setenv("MUSE_DB", str(tmp_path / "t.db"))
     monkeypatch.setenv("MUSE_TOKEN", TOKEN)
     monkeypatch.setenv("MUSE_HUMAN_TOKEN", HUMAN)
+    from app import db
+    monkeypatch.setattr(db, "local_today", lambda: datetime.date(2026, 10, 25))   # the fixtures are dated Oct 2026 and /api/state lists only the last 30 days of papers
     from app.main import app
     with TestClient(app) as cl:
         cl.dbp = str(tmp_path / "t.db")

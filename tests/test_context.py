@@ -82,9 +82,20 @@ def test_duplicates(c):
     d = ev(c, {"event": "arrived_home", "ts": t, "event_id": "evt-12345"}).json()           # same id
     assert d["duplicate"] and not d["stored"]
     assert ev(c, {"event": "arrived_home", "ts": t}).json()["duplicate"]                     # same (event, ts) without id
-    assert ev(c, {"event": "arrived_home", "ts": ago(1)}).json()["duplicate"]                 # same event within 10 minutes: keep first
+    assert ev(c, {"event": "arrived_home", "ts": ago(2.8)}).json()["duplicate"]               # same event within 30 seconds (iOS double fire): keep first
+    assert ev(c, {"event": "arrived_home", "ts": ago(1)}).json()["stored"]                    # a deliberate second tap a minute or two later counts
     assert ev(c, {"event": "left_home", "ts": ago(2)}).json()["stored"]                       # different event is fine
-    assert len(ctx(c)["recent"]) == 2
+    assert len(ctx(c)["recent"]) == 3
+
+
+def test_leaving_and_coming_back_quickly_is_not_a_duplicate(c):
+    assert ev(c, {"event": "arrived_office", "ts": ago(9)}).json()["stored"]
+    assert ev(c, {"event": "left_office", "ts": ago(5)}).json()["stored"]
+    back = ev(c, {"event": "arrived_office", "ts": ago(1)}).json()                           # same event as 8 minutes ago, and a "left" happened in between
+    assert back["stored"] and not back["duplicate"]
+    assert ev(c, {"event": "arrived_office", "ts": ago(0.8)}).json()["duplicate"]            # a real repeat right after is still dropped
+    assert ev(c, {"event": "left_office", "ts": ago(4.8)}).json()["duplicate"]               # and so is a repeat of the earlier "left"
+    assert [e["type"] for e in ctx(c)["recent"]][:2] == ["geofence_enter", "geofence_exit"]
 
 
 def test_out_of_order_does_not_overwrite_newer_state(c):

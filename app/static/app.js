@@ -124,6 +124,16 @@
     if (extra) for (var k in extra) b.setAttribute("data-" + k, extra[k]);
     return b;
   }
+  function wallBtn(t) {            // show this thread expanded on the wall monitor (server applies it at once; Muse has nothing to process)
+    var on = S.wall && S.wall.mode === "focus" && S.wall.thread === t.id;
+    return btn(on ? "Back to overview" : "Show on wall", on ? "wall_clear" : "wall_show", "threads", t.id, null, on ? "" : "primary");
+  }
+  function renderWallChip() {
+    var el = document.getElementById("wall-chip"), w = S.wall, t = w && w.mode === "focus" && thr(w.thread);
+    el.textContent = ""; el.hidden = !t;
+    if (!t) return;
+    add(el, h("span", "wall-dot"), h("span", null, "On the wall: " + t.title), btn("Back to overview", "wall_clear", "threads", t.id));
+  }
   function doneBtn(section, r) {
     return closed(r) || r.status === "confirmed" ? btn("Reopen", "reopen", section, r.id) : btn("Done", "done", section, r.id);
   }
@@ -180,7 +190,7 @@
     var mine = S.queue.filter(function (q) { return vis(q) && isRecommended(q) && (q.status === "active" || q.status === "blocked") && q.plan_state !== "today"; });
     mine.slice(0, 2).forEach(function (q) { add(b, add(h("div", "s next"), h("b", null, "In progress: "), document.createTextNode(q.title))); });
     var fa = focusAction();
-    if (fa) { var bs = h("div", "btns"); add(bs, fa.target ? gotoBtn(fa.label, fa.target) : openBtn(fa.thread, fa.label)); b.appendChild(bs); }
+    if (fa) { var bs = h("div", "btns"); add(bs, fa.target ? gotoBtn(fa.label, fa.target) : openBtn(fa.thread, fa.label), th && !closed(th) ? wallBtn(th) : null); b.appendChild(bs); }
   }
   // the main button follows what the recommendation really is: a decision to make, a task to look at, or progress to follow
   function focusAction() {
@@ -368,6 +378,8 @@
     add(r, h("div", "when", (bk === "Today" || bk === "Tomorrow") && !x.dateOnly ? new Date(x.ts * 1000).toLocaleTimeString([], withTz(TOPT)) : fmtTs(x.ts, x.dateOnly)));
     var m = h("div"), t = h("div", "t", x.rec.title || x.rec.name);
     if (x.kind !== "Event") t.appendChild(h("span", "chip2", x.kind));
+    var cl = x.sec === "schedule" ? ((S.health || {}).clashes || []).filter(function (c) { return c.a === x.rec.id || c.b === x.rec.id; })[0] : null;
+    if (cl) { var cw = h("span", "chip2 warn", cl.same_title ? "Possible duplicate" : "Clash"); cw.title = (cl.same_title ? "Recorded twice: " : "Overlaps with ") + (cl.a === x.rec.id ? cl.b_title : cl.a_title); t.appendChild(cw); }
     var fl = S.focus ? focusLink() : null;
     if (fl && ((fl.task && x.rec.id === fl.task.id && x.sec === "queue") || (fl.thread && x.rec.thread === fl.thread.id))) t.appendChild(h("span", "chip2 rec", "Recommended"));
     var th = threadTitle(x.rec), subs = [];
@@ -511,6 +523,41 @@
     if (o.routines) p.push(o.routines + (o.routines === 1 ? " routine" : " routines"));
     return p.join(" · ");
   }
+  // ---------- research thread: a bet, directions (lines) with their gate, and only the few tasks that matter now ----------
+  var CLARITY = { exploring: "Exploring", converging: "Converging", executing: "Executing" }, LSTAT = { active: "Active", parked: "Parked", dead: "Dead end", done: "Concluded" };
+  function lineBlock(ln, tasks, taskRow) {
+    var b = h("div", "ln ln-" + (ln.status || "active")), hd = h("div", "ln-hd"), meta = h("span", "ln-meta");
+    if (ln.clarity) add(meta, chip(CLARITY[ln.clarity], ln.clarity === "executing" ? "green" : ""));
+    if (ln.status && ln.status !== "active") add(meta, chip(LSTAT[ln.status] || ln.status));
+    add(hd, h("span", "ln-dot"), h("span", "ln-t", ln.title || ln.id), meta); b.appendChild(hd);
+    if (ln.gate) b.appendChild(add(h("div", "ln-gate"), h("b", null, "Gate "), document.createTextNode(ln.gate)));
+    if (ln.why && ln.status !== "active") b.appendChild(h("div", "ln-why", ln.why));
+    var open = tasks.filter(function (q) { return !closed(q); });
+    if (ln.status && ln.status !== "active") { if (open.length) b.appendChild(h("div", "ln-n", open.length + (open.length === 1 ? " open task kept" : " open tasks kept"))); return b; }
+    var wait = open.filter(function (q) { return q.status === "waiting" || q.status === "blocked"; }), now = open.filter(function (q) { return wait.indexOf(q) < 0; });
+    now.sort(function (x, y) { return (x.status === "active" ? 0 : 1) - (y.status === "active" ? 0 : 1) || (x.order || 0) - (y.order || 0); });
+    var rows = h("div", "rel ln-rows");
+    now.slice(0, 3).concat(wait).forEach(function (q) { rows.appendChild(taskRow(q)); });
+    if (now.length > 3) { var more = details("lnm:" + ln.id, "fold", "+" + (now.length - 3) + " more"), r2 = h("div", "rel ln-rows"); now.slice(3).forEach(function (q) { r2.appendChild(taskRow(q)); }); more.appendChild(r2); rows.appendChild(more); }
+    if (rows.childNodes.length) b.appendChild(rows);
+    return b;
+  }
+  function researchBlock(t, lines, openQ, taskRow) {
+    var box = h("div", "res"), by = {};
+    lines.forEach(function (x) { by[x.id] = []; });
+    var loose = [];
+    openQ.forEach(function (q) { if (q.line && by[q.line]) by[q.line].push(q); else loose.push(q); });
+    lines.sort(function (x, y) { return (x.order || 0) - (y.order || 0); });
+    function group(st) { return lines.filter(function (x) { return (x.status || "active") === st; }); }
+    group("active").forEach(function (x) { box.appendChild(lineBlock(x, by[x.id], taskRow)); });
+    [["parked", "Parked"], ["dead", "Dead ends"], ["done", "Concluded"]].forEach(function (g) {
+      var xs = group(g[0]); if (!xs.length) return;
+      var dd = details("lng:" + t.id + ":" + g[0], "fold", g[1] + " (" + xs.length + ")");
+      xs.forEach(function (x) { dd.appendChild(lineBlock(x, by[x.id], taskRow)); }); box.appendChild(dd);
+    });
+    if (loose.length) { var lo = details("lng:" + t.id + ":loose", "fold", "Not on a line (" + loose.length + ")"), rr = h("div", "rel ln-rows"); loose.forEach(function (q) { rr.appendChild(taskRow(q)); }); lo.appendChild(rr); box.appendChild(lo); }
+    return box;
+  }
   function threadCard(t, noId) {
     var rel = related(t), nx = nextDate(rel), imp = impactOfThread(t.id);
     var d = details("thread:" + t.id, "thread"); if (!noId) d.id = "thread-" + t.id;
@@ -522,7 +569,9 @@
     else if (closed(t) && imp.waiting) add(tags, chip("tracking " + imp.waiting));
     var nUa = actionsOn() ? (t.ui_actions || []).filter(function (u) { return !u.expired; }).length : 0;
     if (nUa) add(tags, chip("\u25CF " + nUa + (nUa === 1 ? " action available" : " actions available"), "amber"));
-    add(top, left, nx ? chip(fmtTs(nx.ts, nx.dateOnly), "") : tags);
+    var hasLines = (S.lines || []).some(function (x) { return vis(x) && x.thread === t.id; });
+    var dleft = nx && hasLines ? Math.max(0, Math.ceil((nx.ts - nowS()) / 86400)) : null;
+    add(top, left, nx ? chip(fmtTs(nx.ts, nx.dateOnly) + (dleft !== null ? " \u00B7 " + dleft + (dleft === 1 ? " day" : " days") : ""), "") : tags);
     add(sm, top, (t.summary || t.next_step) ? h("div", "thr-sum", line(t.summary || t.next_step)) : null);
     if (nx && (t.stage || t.status !== "active")) top.appendChild(tags);
     // body
@@ -536,7 +585,10 @@
       d.appendChild(st);
     }
     var uab = uaBlock(t); if (uab) d.appendChild(uab);
-    if (t.summary) d.appendChild(h("div", "s full", t.summary));       // the whole text, line breaks kept (a weekly menu, a plan...): never cut to two lines
+    var wb = !closed(t) ? wallBtn(t) : null; if (wb) d.appendChild(add(h("div", "btns"), wb));
+    if (t.bet) d.appendChild(add(h("div", "bet"), h("span", "bet-l", "Current bet"), h("div", "bet-t", t.bet)));
+    if (t.summary && hasLines && t.summary.length > 200) { var fs = details("sum:" + t.id, "fold", "Full summary"); fs.appendChild(h("div", "s full", t.summary)); d.appendChild(fs); }
+    else if (t.summary) d.appendChild(h("div", "s full", t.summary));       // the whole text, line breaks kept (a weekly menu, a plan...): never cut to two lines
     if (t.next_step) d.appendChild(add(h("div", "s"), h("b", null, "Next: "), document.createTextNode(t.next_step)));
     if (closed(t) && impactText(imp)) d.appendChild(h("div", "note-box", (imp.tasks - imp.waiting > 0 ? "Archived, but still attached: " : "Archived. Muse keeps tracking: ") + impactText(imp) + ". Reminders, deadlines and routines keep running; waiting tasks stay tracked."));
     var openQ = rel.queue.filter(function (q) { return vis(q) && !closed(q); }), box = h("div", "rel");
@@ -545,7 +597,13 @@
       add(r2, h("span", null, text)); add(side, primary); if (items.length && actionsOn()) add(side, menuBtn(key)); r2.appendChild(side); w.appendChild(r2);
       if (menuOpen === key && items.length) w.appendChild(menuPanel(items, note)); return w;
     }
-    openQ.forEach(function (q) { var items = negItems("task", q); box.appendChild(relRow(q.title + (q.status === "waiting" ? " · waiting" : q.status === "blocked" ? " · blocked" : "") + (q.planned_for ? " · planned " + fmtDate(q.planned_for) + (q.time_hint ? " (" + HINT[q.time_hint] + ")" : "") : ""), doneBtn("queue", q), items, "q:" + q.id, "Marks it as something you are not doing. Nothing is deleted or cancelled outside.")); });
+    function taskRow(q) {
+      return relRow(q.title + (q.status === "waiting" ? " · waiting" : q.status === "blocked" ? " · blocked" : "") + (q.planned_for ? " · planned " + fmtDate(q.planned_for) + (q.time_hint ? " (" + HINT[q.time_hint] + ")" : "") : ""),
+        doneBtn("queue", q), negItems("task", q), "q:" + q.id, "Marks it as something you are not doing. Nothing is deleted or cancelled outside.");
+    }
+    var myLines = (S.lines || []).filter(function (x) { return vis(x) && x.thread === t.id; });
+    if (myLines.length) { d.appendChild(researchBlock(t, myLines, openQ, taskRow)); openQ = openQ.filter(function () { return false; }); }
+    openQ.forEach(function (q) { box.appendChild(taskRow(q)); });
     rel.deadlines.filter(function (x) { return vis(x) && !closed(x); }).forEach(function (x) { box.appendChild(itRow(x.title + " — " + fmtDate(x.due), doneBtn("deadlines", x))); });
     rel.schedule.filter(function (x) { return vis(x) && !x.past && x.status !== "cancelled"; }).forEach(function (x) {
       var pn = pendingNote("schedule", x.id);
@@ -556,7 +614,8 @@
     if (box.childNodes.length) d.appendChild(box);
     var src = [];
     ["queue", "deadlines", "schedule", "automations", "projects", "inbox"].forEach(function (k) { rel[k].forEach(function (r) { src.push(k + ":" + r.id + (r.merged_into ? " (merged → " + r.merged_into + ")" : "")); }); });
-    if (src.length) d.appendChild(h("div", "src", "Sources: " + src.join(" · ")));
+    if (src.length && hasLines) { var sd = details("src:" + t.id, "fold src", "Sources (" + src.length + ")"); sd.appendChild(h("div", "src", src.join(" \u00B7 "))); d.appendChild(sd); }
+    else if (src.length) d.appendChild(h("div", "src", "Sources: " + src.join(" · ")));
     var acts = S.actions.filter(function (a) { return rel.queue.concat(rel.deadlines, rel.inbox).some(function (r) { return r.id === a.target; }) || a.target === t.id; }).slice(0, 2);
     if (acts.length) d.appendChild(h("div", "src", "You: " + acts.map(function (a) { return a.type.replace("_", " ") + " " + a.target + " (" + ago(a.ts) + ")"; }).join(" · ")));
     var more = btn(closed(t) ? "Reopen" : "Archive…", closed(t) ? "reopen" : "done", "threads", t.id);
@@ -694,6 +753,23 @@
   }
 
   // ---------- SYSTEM: a plain status line first; the developer detail stays complete but folded ----------
+  // office hours and computer time for the last 7 days (state.work, computed on the server; "~" = an exit was missing and a rule closed the stay)
+  function hm(m) { var hr = Math.floor(m / 60), mi = m % 60; return hr ? hr + "h" + (mi ? " " + mi + "m" : "") : mi + "m"; }
+  function renderWork() {
+    var b = body("work"), days = (S.work && S.work.days) || [];
+    if (!days.some(function (d) { return d.office_minutes || d.computer_active_minutes; })) { empty(b, "No office or computer activity recorded yet."); return; }
+    var max = Math.max.apply(null, days.map(function (d) { return Math.max(d.office_minutes || 0, d.office_active_minutes || 0, 60); }));
+    days.slice().reverse().forEach(function (d) {
+      var wd = new Date(d.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
+      var track = h("div", "wtrack"), f1 = h("div", "wfill"), f2 = h("div", "wfill act");
+      f1.style.width = Math.round((d.office_minutes || 0) / max * 100) + "%"; f2.style.width = Math.round((d.office_active_minutes || 0) / max * 100) + "%"; add(track, f1, f2);
+      var txt = d.office_minutes == null ? "no location history" : (d.estimated ? "~" : "") + hm(d.office_minutes) + " at office" + (d.ongoing ? " (now)" : "") +
+        (d.office_active_minutes != null ? " \u00b7 " + hm(d.office_active_minutes) + " on computer there" : "");
+      var row = h("div", "wrow"); add(row, h("span", "wd", wd), track, h("span", "wtxt", txt)); b.appendChild(row);
+    });
+    b.appendChild(h("div", "more", "Light bar = time at the office (phone geofence). Dark bar = computer in active use during that time."));
+  }
+  function autoProblem(id) { return ((S.health || {}).automations || []).filter(function (p) { return p.id === id; })[0] || null; }
   function renderRoutines() {
     var b = body("routines"), a = S.automations.filter(function (x) { return vis(x) && x.kind !== "once"; });
     if (!a.length) return empty(b, "No recurring routines recorded.");
@@ -709,7 +785,7 @@
       var seen = {};
       items.forEach(function (x) {
         var k = x.name + "|" + (x.frequency || "") + "|" + (x.when_ts || ""); if (seen[k]) { seen[k].n++; return; }      // identical mirrors are listed once (display only)
-        var r = h("div", "kvl"), l = h("span"), nm = h("span", null, x.name); seen[k] = { n: 1, el: nm }; add(l, nm, x.status === "failed" ? chip(" \u00b7 failed", "red") : x.status === "paused" ? chip(" \u00b7 paused") : null);
+        var r = h("div", "kvl"), l = h("span"), nm = h("span", null, x.name); seen[k] = { n: 1, el: nm }; var hp = autoProblem(x.id); add(l, nm, x.status === "failed" ? chip(" \u00b7 failed", "red") : hp ? chip(" \u00b7 missed its run", "amber") : x.status === "paused" ? chip(" \u00b7 paused") : null);
         add(r, l, h("span", "tag", (x.frequency || "") + (x.when_ts ? " \u00b7 next " + fmtTs(x.when_ts, false) : ""))); box.appendChild(r);
       });
       Object.keys(seen).forEach(function (k) { if (seen[k].n > 1) seen[k].el.textContent += "  \u00d7" + seen[k].n; });
@@ -723,6 +799,8 @@
     var state = lost ? ["red", "Connection lost \u2014 showing the last data received."] : m.freshness === "fresh" ? ["green", "Muse is reporting normally \u00b7 updated " + ago(m.last_update)] :
       m.freshness === "aging" ? ["amber", "Muse is updating slowly \u00b7 last update " + ago(m.last_update)] : m.freshness === "stale" ? ["red", "No update from Muse for " + dur(m.age_seconds)] : ["", "Muse has not reported yet"];
     b.appendChild(h("div", "state " + state[0] + " big", state[1]));
+    var ap = (S.health || {}).automations || [];
+    if (ap.length) b.appendChild(h("div", "note-box", ap.length + (ap.length === 1 ? " automation needs a look: " : " automations need a look: ") + ap.slice(0, 3).map(function (p) { return p.name + (p.problem === "failed" ? " (failed)" : " (missed its run)"); }).join(", ") + (ap.length > 3 ? " \u2026" : "")));
     function row(k, v) { return add(h("div", "kvl"), h("span", null, k), h("span", "tag", v)); }
     var tech = details("sys-tech", "more", "Technical details");
     add(tech, row("Last Muse update", m.last_update ? ago(m.last_update) + " \u00b7 " + m.freshness : "never"),
@@ -825,16 +903,27 @@
   }
 
   // ---------- views, theme, polling ----------
-  var VIEWS = ["home", "week", "timeline", "papers", "log", "system"];
+  var VIEWS = ["home", "week", "timeline", "papers", "lectures", "log", "system"];
+  // The lecture reader is a protected script (it handles the human token); it is fetched only when this view is opened.
+  function lecturesShow() {
+    var el = document.getElementById("lectures-body");
+    function go() { window.MuseLectures.show(el, location.hash); }
+    if (window.MuseLectures) { go(); return; }
+    var sc = document.createElement("script"); sc.src = "/_ui/lectures.js"; sc.onload = go;
+    sc.onerror = function () { el.textContent = "The lecture reader is not installed on this server yet."; };
+    document.head.appendChild(sc);
+  }
   function showView() {
     var v = (location.hash || "#home").slice(1);
     if (v === "now" || v === "areas" || v === "matters" || v.indexOf("thread=") === 0) v = "home";      // old links keep working
     if (v === "week" || v.indexOf("week=") === 0) v = "week";
+    if (v === "lectures" || v.indexOf("lecture=") === 0) v = "lectures";
     if (VIEWS.indexOf(v) < 0) v = "home";
     view = v;
     document.querySelector(".page").classList.toggle("wide", v === "week");
     VIEWS.forEach(function (k) { document.getElementById("view-" + k).hidden = k !== v; });
     if (v === "papers" && S) loadPapers(false);
+    if (v === "lectures") lecturesShow();
     var links = document.querySelectorAll("#nav a");
     for (var i = 0; i < links.length; i++) { if (links[i].getAttribute("data-view") === v) links[i].setAttribute("aria-current", "page"); else links[i].removeAttribute("aria-current"); }
   }
@@ -847,8 +936,8 @@
   }
   function render() {
     renderHeader(); renderContext(); renderFocus(); renderNeeds(); renderUpcoming(); renderMotion(); renderMatters();
-    renderWeek(); renderTimeline(); renderPapers(); renderLog(); renderRoutines(); renderSystem();
-    ["week-grid", "focus", "needs-you", "upcoming", "in-progress", "matters", "timeline-full", "papers", "log", "routines", "system-status"].forEach(function (id) { document.getElementById(id).classList.toggle("dim", lost); });
+    renderWeek(); renderTimeline(); renderPapers(); renderLog(); renderWork(); renderRoutines(); renderSystem(); renderWallChip();
+    ["week-grid", "work", "focus", "needs-you", "upcoming", "in-progress", "matters", "timeline-full", "papers", "log", "routines", "system-status"].forEach(function (id) { document.getElementById(id).classList.toggle("dim", lost); });
   }
   function poll() {
     var ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 4000);

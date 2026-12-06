@@ -134,6 +134,7 @@ class ThreadItem(Item):
     stages: Optional[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]]] = None
     summary: Optional[Text] = None
     next_step: Optional[Text] = None
+    bet: Optional[Text] = None                  # research: the one-sentence current bet ("what I am wagering on now, and why"); change it when the direction changes
     basis: Optional[Basis] = None
     ui_actions: Optional[Annotated[list[UiAction], Field(max_length=3)]] = None   # replaces the whole list; [] or null clears
 
@@ -162,8 +163,22 @@ class QueueItem(Linked):
     priority: Optional[Priority] = None
     order: Optional[int] = None
     project: Optional[Id] = None
+    line: Optional[Id] = None                   # research: the `lines` record (a direction/hypothesis) this task serves; must belong to the same thread
     planned_for: Optional[PlanDate] = None      # local calendar day the user plans to do it (NOT a deadline, NOT a reminder)
     time_hint: Optional[Literal["morning", "afternoon", "evening", "tonight"]] = None   # coarse part of day; never a clock time
+    note: Optional[Text] = None
+    basis: Optional[Basis] = None
+
+
+class LineItem(Linked):
+    """Research only: one direction or hypothesis inside a thread. Lines open, pause and die as evidence arrives; that is normal, not failure.
+    `thread` is required. Tasks join a line with queue[].line. A line that merges into another uses `merged_into`."""
+    title: Optional[Title] = None
+    status: Optional[Literal["active", "parked", "dead", "done"]] = None
+    gate: Optional[Text] = None                 # the evidence that decides continue or stop ("C1/C2 results", "baseline logs complete")
+    clarity: Optional[Literal["exploring", "converging", "executing"]] = None   # how well the path is understood; not a percentage
+    why: Optional[Text] = None                  # why it is in this status; REQUIRED in practice when parking or killing it (the pivot record)
+    order: Optional[int] = None
     note: Optional[Text] = None
     basis: Optional[Basis] = None
 
@@ -298,6 +313,7 @@ SECTIONS = {
     "threads": (ThreadItem, "title", ("area",)),
     "inbox": (InboxItem, "title", ()),
     "queue": (QueueItem, "title", ()),
+    "lines": (LineItem, "title", ("thread",)),
     "deadlines": (DeadlineItem, "title", ("due",)),
     "projects": (ProjectItem, "name", ()),
     "schedule": (ScheduleItem, "title", ("start",)),
@@ -326,11 +342,26 @@ class MuseEvent(Base):
     data: Optional[dict] = None
 
 
+class WallSet(Base):
+    """Which thread the wall monitor shows expanded (presentation only). mode=overview clears it."""
+    mode: Literal["overview", "focus"]
+    thread: Optional[Id] = None
+    task: Optional[Id] = None
+
+    @model_validator(mode="after")
+    def _focus_needs_a_thread(self):
+        if self.mode == "focus" and not self.thread:
+            raise ValueError("mode 'focus' needs a thread id")
+        return self
+
+
 class UpdateRequest(Base):
     focus: Optional[Focus] = None
+    wall: Optional[WallSet] = None
     threads: Optional[list[ThreadItem]] = None
     inbox: Optional[list[InboxItem]] = None
     queue: Optional[list[QueueItem]] = None
+    lines: Optional[list[LineItem]] = None
     deadlines: Optional[list[DeadlineItem]] = None
     projects: Optional[list[ProjectItem]] = None
     schedule: Optional[list[ScheduleItem]] = None
@@ -347,7 +378,7 @@ class UpdateRequest(Base):
 class ActionRequest(Base):
     """A human click, sent by the protected UI script with the human token."""
     type: Literal["done", "reopen", "set_status", "set_stage", "ack", "confirm", "decline", "resolve", "choose", "ui_action",
-                  "not_attending", "attend", "stop_reminding", "resume_reminding", "save", "read_later", "not_relevant"]
+                  "not_attending", "attend", "stop_reminding", "resume_reminding", "save", "read_later", "not_relevant", "wall_show", "wall_clear"]
     section: Literal["queue", "deadlines", "threads", "inbox", "schedule", "automations", "papers"]
     id: Id
     params: Optional[dict] = None
@@ -379,3 +410,118 @@ class ContextCanonical(Base):
     type: Literal["geofence_enter", "geofence_exit"]
     place: Literal["home", "office"]
     observed_at: _TS
+
+
+# --- Research observer: one read-only scan of a research repository (observations only) ---
+class ResearchScan(Base):
+    source: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,40}$")] = "research"
+    ok: bool
+    error: Optional[Annotated[str, StringConstraints(max_length=400)]] = None
+    scanned_at: Annotated[str, StringConstraints(min_length=20, max_length=40)]
+    index: Optional[dict] = None
+    changes: Optional[dict] = None
+    verification: Optional[dict] = None
+    thread_map: dict[Annotated[str, StringConstraints(max_length=200)], Annotated[str, StringConstraints(max_length=60)]] = {}
+    stale_hours: Annotated[int, Field(ge=1, le=720)] = 36
+    duration_s: Optional[float] = None
+
+    @model_validator(mode="after")
+    def _ok_needs_index(self):
+        if self.ok and (not self.index or not isinstance(self.index.get("experiments"), list) or not isinstance(self.index.get("entries"), list)):
+            raise ValueError("an ok scan needs an index with experiments and entries")
+        return self
+
+
+# --- Chronicle computer activity -> daily aggregates (no app names, no domains: only whitelisted categories and spans) ---
+WORK_CATEGORIES = ("meeting", "code", "doc", "entertainment", "social", "browsing", "away", "other")
+
+
+class WorkDay(Base):
+    date: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    device: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,24}$")]
+    first_active: Optional[_TS] = None
+    last_active: Optional[_TS] = None
+    active_minutes: Annotated[int, Field(ge=0, le=1440)]
+    total_samples: Annotated[int, Field(ge=0, le=100000)] = 0
+    categories: dict[Literal["meeting", "code", "doc", "entertainment", "social", "browsing", "away", "other"], Annotated[int, Field(ge=0, le=1440)]] = {}
+    spans: Annotated[list[tuple[_TS, _TS]], Field(max_length=600)] = []                       # continuous stretches of active computer use
+
+    @field_validator("date")
+    @classmethod
+    def _real_date(cls, v):
+        date.fromisoformat(v); return v
+
+
+class WorkBatch(Base):
+    days: Annotated[list[WorkDay], Field(min_length=1, max_length=62)]
+
+
+class ComputeGpu(Base):
+    name: Annotated[str, StringConstraints(max_length=60)]
+    util_pct: Annotated[int, Field(ge=0, le=100)]
+    mem_used_mb: Annotated[int, Field(ge=0, le=10_000_000)]
+    mem_total_mb: Annotated[int, Field(ge=0, le=10_000_000)]
+    temp_c: Optional[Annotated[int, Field(ge=0, le=150)]] = None
+    power_w: Optional[Annotated[float, Field(ge=0, le=2000)]] = None
+
+
+class ComputeJob(Base):
+    name: Annotated[str, StringConstraints(max_length=40)]          # process name only, never its arguments
+    label: Annotated[str, StringConstraints(max_length=80)] = ""    # the last two path parts of its working directory
+    gpu_mem_mb: Annotated[int, Field(ge=0, le=10_000_000)] = 0
+    running_min: Annotated[int, Field(ge=0, le=10_000_000)] = 0
+
+
+class ComputeDisk(Base):
+    mount: Annotated[str, StringConstraints(max_length=40)]
+    used_pct: Annotated[int, Field(ge=0, le=100)]
+    free_gb: Annotated[int, Field(ge=0, le=10_000_000)]
+
+
+class ComputeHost(Base):
+    load1: Annotated[float, Field(ge=0, le=100000)]
+    cpus: Annotated[int, Field(ge=1, le=4096)]
+    mem_avail_gb: Annotated[float, Field(ge=0, le=100000)]
+    mem_total_gb: Optional[Annotated[float, Field(ge=0, le=100000)]] = None
+    cpu_pct: Optional[Annotated[int, Field(ge=0, le=100)]] = None
+
+
+class ComputeReading(Base):
+    source: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,40}$")] = "server"
+    measured_at: Annotated[str, StringConstraints(min_length=20, max_length=40)]
+    gpu: Optional[ComputeGpu] = None
+    jobs: Annotated[list[ComputeJob], Field(max_length=8)] = []
+    gpu_idle_min: Annotated[int, Field(ge=0, le=1_000_000)] = 0
+    disks: Annotated[list[ComputeDisk], Field(max_length=4)] = []
+    host: Optional[ComputeHost] = None
+
+
+class TranscriptSuggestion(Base):
+    event_id: Annotated[str, StringConstraints(max_length=64)]
+    title: Annotated[str, StringConstraints(max_length=160)]
+    start: Annotated[str, StringConstraints(max_length=40)]
+    end: Optional[Annotated[str, StringConstraints(max_length=40)]] = None
+    fit: Annotated[str, StringConstraints(pattern=r"^(likely|possible)$")]
+
+
+class TranscriptIn(Base):
+    source: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,40}$")] = "transcriber"
+    name: Annotated[str, StringConstraints(min_length=1, max_length=160)]
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    recorded_at: Annotated[str, StringConstraints(min_length=10, max_length=40)]
+    basis: Annotated[str, StringConstraints(pattern=r"^(audio_meta|audio_file|transcript_file|file_name)$")]
+    text: Annotated[str, StringConstraints(min_length=1, max_length=800_000)]
+    suggestions: Annotated[list[TranscriptSuggestion], Field(max_length=3)] = []
+
+
+class TranscriptFile(Base):
+    label: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    kind: Annotated[str, StringConstraints(pattern=r"^(class|meeting|other)$")] = "class"
+    session_date: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    event_id: Optional[Annotated[str, StringConstraints(max_length=64)]] = None
+    summary: Optional[Annotated[str, StringConstraints(max_length=4000)]] = None
+
+
+class TranscriptMerge(Base):
+    into: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    summary: Optional[Annotated[str, StringConstraints(max_length=4000)]] = None

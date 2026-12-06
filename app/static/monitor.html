@@ -9,28 +9,51 @@
 </head>
 <body>
 <div class="screen" id="screen">
+  <div class="proposed" id="proposed" hidden></div>
   <header>
     <div class="clock"><span id="clock">--:--</span><span class="date" id="date"></span></div>
     <div class="counts" id="counts"></div>
     <div class="pulse" id="pulse"><span class="dot"></span><span id="pulse-text">Connecting…</span></div>
   </header>
-  <main>
+  <main id="over-main">
     <div class="col">
       <section class="panel hero" id="p-focus"><h2>FOCUS</h2><div class="rows"></div></section>
       <section class="panel alert" id="p-needs" hidden><h2>NEEDS YOU</h2><div class="rows"></div></section>
       <section class="panel grow" id="p-today"><h2>TODAY &amp; TOMORROW</h2><div class="rows"></div></section>
-      <section class="panel" id="p-week"><h2>LATER THIS WEEK</h2><div class="rows"></div></section>
     </div>
     <div class="col">
       <section class="panel" id="p-deadlines"><h2>DEADLINES</h2><div class="rows"></div></section>
       <section class="panel grow" id="p-tasks"><h2>TO DO</h2><div class="rows"></div></section>
     </div>
     <div class="col">
-      <section class="panel grow" id="p-waiting"><h2>WAITING ON</h2><div class="rows"></div></section>
-      <section class="panel" id="p-projects"><h2>PROJECTS</h2><div class="rows"></div></section>
+      <section class="panel" id="p-waiting"><h2>WAITING ON</h2><div class="rows"></div></section>
+      <section class="panel grow" id="p-week"><h2>LATER THIS WEEK</h2><div class="rows"></div></section>
+      <section class="panel" id="p-compute" hidden><h2>COMPUTE</h2><div class="rows"></div></section>
       <section class="panel" id="p-papers"><h2>PAPERS</h2><div class="rows"></div></section>
     </div>
   </main>
+  <div class="focus" id="focus-main" hidden>
+    <div class="glow g1"></div><div class="glow g2"></div><div class="glow g3"></div><div class="vig"></div>
+    <svg class="grain" width="1920" height="1080" aria-hidden="true"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>
+    <div class="ftop"><div class="area"><i></i><span id="f-area"></span></div><span class="autotag" id="f-auto" hidden></span><div class="urgent" id="f-urgent" hidden></div><div class="fclock" id="fclock"></div></div>
+    <div class="lcol">
+      <section class="fhero" id="f-hero">
+        <div class="stagebar" id="f-stage"></div>
+        <h1 id="f-title"></h1>
+        <h2 class="sub" id="f-sub" hidden></h2>
+        <p class="lead" id="f-lead" hidden></p>
+      </section>
+      <!-- the primary action is an entry point into a work session; a future "Continue" flow attaches to data-kind / data-ref and the .cta slot -->
+      <section class="fnow" id="f-now" hidden data-kind="" data-ref="">
+        <div class="lab"><i>1</i><span>Do this now</span></div>
+        <div class="act" id="f-act"></div>
+        <div class="why" id="f-why"></div>
+        <div class="cta" id="f-cta" hidden></div>
+      </section>
+    </div>
+    <aside class="fside" id="f-side"></aside>
+    <footer class="foot"><div class="resume" id="f-resume" hidden></div><div class="calm" id="f-calm"></div></footer>
+  </div>
 </div>
 <script src="/static/monitor.js"></script>
 </body>

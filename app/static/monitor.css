@@ -2,13 +2,15 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);cursor:none}
 body{font:22px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"PingFang SC","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
-.screen{width:1920px;height:1080px;padding:22px 28px 24px;display:flex;flex-direction:column;gap:18px;transform-origin:0 0}
+.screen{position:relative;width:1920px;height:1080px;padding:22px 28px 24px;display:flex;flex-direction:column;gap:18px;transform-origin:0 0}
 header{height:84px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:24px}
 .clock{display:flex;align-items:baseline;gap:22px}
 #clock{font-size:76px;font-weight:300;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1}
-.date{font-size:30px;color:var(--mut)}
-.counts{display:flex;gap:34px;font-size:24px;color:var(--mut)}
-.counts b{color:var(--text);font-size:34px;font-weight:600;margin-right:8px;font-variant-numeric:tabular-nums}
+.date{font-size:26px;color:var(--mut);white-space:nowrap}
+.counts{display:flex;gap:20px;font-size:22px;color:var(--mut)}
+.counts span{white-space:nowrap}
+.pulse{white-space:nowrap}
+.counts b{color:var(--text);font-size:32px;font-weight:600;margin-right:7px;font-variant-numeric:tabular-nums}
 .counts .hot b{color:var(--red)}
 .pulse{display:flex;align-items:center;gap:12px;font-size:22px;color:var(--faint);text-align:right}
 .pulse .dot{width:13px;height:13px;border-radius:50%;background:var(--faint)}
@@ -57,6 +59,7 @@ h2{margin:0 0 10px;font-size:17px;font-weight:650;letter-spacing:.12em;color:var
 #p-papers{flex:0 0 22%}
 .panel:not(.grow) .rows{flex:1 1 auto}
 .row.compact .t{-webkit-line-clamp:1}
+.row.compact.wrap .t{-webkit-line-clamp:2}
 .row.compact{padding:7px 0}
 .row.compact .when{width:112px;font-size:22px}
 .row{padding:8px 0}
@@ -70,3 +73,180 @@ h2{margin:0 0 10px;font-size:17px;font-weight:650;letter-spacing:.12em;color:var
 #p-needs{flex:0 1 30%}
 #p-today{flex:1 0 270px}
 #p-week{flex:0 1 26%}
+
+.age{float:right;font-size:15px;font-weight:500;letter-spacing:0;color:var(--faint)}.age.aging{color:var(--amber)}.age.stale{color:var(--red)}
+
+/* ---- focus view: one thread as the whole environment (ambient overview is the other mode) ---- */
+#screen.focusing{padding:0}
+#screen.focusing>header{display:none}
+.focus{position:absolute;inset:0;overflow:hidden;isolation:isolate;background:#06070B;--c1:92,104,255;--c2:28,170,176;--c3:190,120,255;--ink2:rgba(244,245,248,.76);--ink3:rgba(244,245,248,.50);--ink4:rgba(244,245,248,.30)}
+.focus[hidden],#over-main[hidden]{display:none}
+.focus .glow{position:absolute;border-radius:50%;filter:blur(150px);z-index:-3}
+.focus .g1{width:1300px;height:1100px;left:-380px;top:-420px;background:radial-gradient(closest-side,rgba(var(--c1),.58),rgba(var(--c1),0))}
+.focus .g2{width:1100px;height:900px;right:-300px;bottom:-380px;background:radial-gradient(closest-side,rgba(var(--c2),.40),rgba(var(--c2),0))}
+.focus .g3{width:900px;height:700px;left:38%;top:-300px;background:radial-gradient(closest-side,rgba(var(--c3),.26),rgba(var(--c3),0))}
+.focus .vig{position:absolute;inset:0;z-index:-2;background:radial-gradient(ellipse at 38% 42%,rgba(6,7,11,0) 30%,rgba(6,7,11,.72) 100%)}
+.focus .grain{position:absolute;inset:0;z-index:-1;opacity:.07;mix-blend-mode:overlay}
+.ftop{position:absolute;left:96px;right:96px;top:52px;display:flex;justify-content:flex-start;align-items:center;font-size:21px;letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+.ftop .area{flex:0 1 auto;display:flex;align-items:center;gap:16px;min-width:0}
+.ftop .area i{flex:none;width:9px;height:9px;border-radius:50%;background:rgb(var(--c1));box-shadow:0 0 18px rgb(var(--c1))}
+.ftop .area span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.fclock{margin-left:28px;flex:none;letter-spacing:.04em;font-variant-numeric:tabular-nums;font-size:26px;color:var(--ink2)}
+.lcol{position:absolute;left:96px;top:128px;bottom:140px;width:1010px;display:flex;flex-direction:column;gap:24px}
+.fhero{flex:1 1 0;min-height:0;overflow:hidden}
+.eyebrow{font-size:20px;letter-spacing:.2em;color:var(--ink3);text-transform:uppercase;margin-bottom:22px}
+.focus h1{font-size:146px;line-height:.98;font-weight:500;letter-spacing:-.03em;padding-bottom:.12em;overflow-wrap:anywhere;
+  background:linear-gradient(180deg,#fff 20%,rgba(255,255,255,.72));-webkit-background-clip:text;background-clip:text;color:transparent}
+.focus .sub{margin-top:10px;font-size:52px;line-height:1.12;font-weight:500;letter-spacing:-.02em;color:rgba(255,255,255,.92);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.focus .sub::before{content:"";display:inline-block;width:6px;height:.8em;margin-right:18px;border-radius:3px;background:rgb(var(--c1));vertical-align:-.08em}
+.focus .lead{margin-top:20px;font-size:34px;line-height:1.3;color:var(--ink2);max-width:900px;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.fnow{flex:none;padding:34px 44px 32px;border-radius:34px;background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.22);
+  backdrop-filter:blur(30px);box-shadow:0 30px 90px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.25)}
+.fnow[hidden]{display:none}
+.fnow .lab{display:flex;align-items:center;gap:14px;font-size:19px;letter-spacing:.2em;text-transform:uppercase;color:#C9D0FF;font-weight:650}
+.fnow .lab i{width:34px;height:34px;border-radius:50%;background:#fff;color:#14172B;display:grid;place-items:center;font-style:normal;font-size:20px;letter-spacing:0;font-weight:800}
+.fnow .act{margin-top:18px;font-size:52px;line-height:1.12;font-weight:500;letter-spacing:-.02em;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.fnow .why{margin-top:16px;font-size:24px;color:var(--ink2);display:flex;flex-wrap:wrap;gap:8px 26px}
+.fnow .why:empty{display:none}
+.fnow .why span+span::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ink4);margin-right:26px;vertical-align:middle}
+.fside{position:absolute;left:1220px;top:150px;bottom:112px;width:604px;display:flex;flex-direction:column;gap:42px;overflow:hidden}
+.fside h3{font-size:18px;letter-spacing:.2em;text-transform:uppercase;color:var(--ink3);font-weight:600;margin-bottom:14px}
+.dec{list-style:none}
+.dec li{display:grid;grid-template-columns:30px 1fr auto;gap:14px;align-items:baseline;padding:12px 0;border-top:1px solid rgba(255,255,255,.09);font-size:26px;line-height:1.25}
+.dec li:first-child{border-top:0;padding-top:0}
+.dec .ck{color:#7FD6A4;font-size:22px}
+.dec .tx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.dec .d{font-size:18px;color:var(--ink3);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.blocked{padding:20px 26px;border-radius:22px;background:rgba(242,180,91,.09);border:1px solid rgba(242,180,91,.32);display:flex;flex-direction:column;gap:10px}
+.blocked .b{font-size:26px;line-height:1.25;font-weight:500;color:#FFD9A0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.wait{list-style:none;display:flex;flex-direction:column;gap:10px}
+.wait li{font-size:23px;color:var(--ink2);line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.stand{font-size:23px;line-height:1.42;color:var(--ink3);white-space:pre-line;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.foot{position:absolute;left:96px;right:96px;bottom:50px;display:flex;justify-content:space-between;align-items:flex-end;gap:60px}
+.resume{max-width:1010px;font-size:21px;line-height:1.4;color:var(--ink3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.resume[hidden]{display:none}
+.resume b{color:var(--ink2);font-weight:600;letter-spacing:.14em;text-transform:uppercase;font-size:17px;margin-right:14px}
+.calm{margin-left:auto;display:flex;align-items:center;gap:14px;font-size:20px;color:var(--ink3);white-space:nowrap}
+.calm i{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--ink3)}
+.calm.amber{color:var(--amber)}.calm.amber i{border-color:var(--amber)}.calm.red{color:var(--red)}.calm.red i{border-color:var(--red)}
+.urgent{flex:none;margin:0 0 0 auto;max-width:760px;padding:10px 28px;letter-spacing:0;text-transform:none;border-radius:999px;background:rgba(242,180,91,.16);border:1px solid rgba(242,180,91,.55);
+  color:#FFE2B5;font-size:24px;font-weight:600;backdrop-filter:blur(20px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.urgent[hidden]{display:none}
+.urgent[hidden]+.fclock{margin-left:auto}
+.focus [hidden]{display:none!important}
+.fnow .why .then{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink3);font-size:22px}
+
+/* typography: even lines, no breaks inside a name, a number or a short bracket, no lone last character */
+.nb{white-space:nowrap}
+.focus h1,.focus .sub,.focus .lead,.fnow .act,.dec .tx,.blocked .b,.wait li{text-wrap:balance;line-break:strict}
+.resume{text-wrap:pretty;line-break:strict}
+.stand{text-wrap:pretty;line-break:strict}
+.focus h1{letter-spacing:-.03em}
+.focus h1.cjk{letter-spacing:-.01em}
+.fnow .act{letter-spacing:-.015em}
+.dec .d,.fclock,.ftop .area span,.calm{white-space:nowrap}
+
+/* the focus view has its own font stack (a real sans first, then a CJK face); the overview keeps the stack it was tuned with */
+.focus{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Noto Sans","Helvetica Neue","DejaVu Sans","Liberation Sans",Arial,"PingFang SC","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","Microsoft YaHei","Droid Sans Fallback",sans-serif}
+
+/* stage stepper (top left) and the checklist (right) */
+.stagebar{display:flex;align-items:center;gap:18px;margin-bottom:24px;font-size:19px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);white-space:nowrap;overflow:hidden;min-height:24px}
+.stagebar .dots{display:flex;gap:6px;flex:none}
+.stagebar .dots i{width:30px;height:6px;border-radius:3px;background:rgba(255,255,255,.16)}
+.stagebar .dots i.on{background:rgba(var(--c1),.7)}
+.stagebar .dots i.cur{background:rgb(var(--c1));box-shadow:0 0 12px rgb(var(--c1))}
+.stagebar .st-name{color:#fff;letter-spacing:.08em}
+.stagebar .st-next{color:var(--ink4);overflow:hidden;text-overflow:ellipsis}
+.chk-head{display:flex;justify-content:space-between;align-items:baseline}
+.fside .chk-head h3{margin-bottom:0}
+.chk-count{font-size:18px;color:var(--ink3);letter-spacing:.06em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chk-bar{height:4px;border-radius:2px;background:rgba(255,255,255,.1);margin:12px 0 10px;overflow:hidden}
+.chk-bar i{display:block;height:100%;background:rgb(var(--c1))}
+.chk-blk{font-size:22px;line-height:1.3;color:#FFD9A0;margin:6px 0 8px;padding-left:14px;border-left:3px solid rgba(242,180,91,.7)}
+.chk-list{list-style:none}
+.chk-row{display:grid;grid-template-columns:30px 1fr auto;gap:16px;align-items:baseline;padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.chk-row:first-child{border-top:0}
+.chk-row .box{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.32);display:grid;place-items:center;font-size:15px;font-weight:700;align-self:center;color:#0b0c12;line-height:1}
+.chk-row .body{min-width:0}
+.chk-row .tx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:25px;line-height:1.25;color:var(--ink2);text-wrap:pretty}
+.chk-row .nt{display:block;margin-top:4px;font-size:20px;line-height:1.3;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chk-row .meta{font-size:19px;color:var(--ink3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.chk-row .meta.soon{color:#FFD9A0}.chk-row .meta.amber{color:var(--amber)}
+.chk-row.done .box{background:rgba(var(--c1),.85);border-color:transparent}
+.chk-row.done .tx{color:var(--ink4);text-decoration:line-through;text-decoration-color:rgba(255,255,255,.22)}
+.chk-row.done .meta{color:var(--ink4)}
+.chk-row.cur{background:linear-gradient(90deg,rgba(var(--c1),.16),rgba(var(--c1),0) 85%);border-radius:14px;margin:2px -14px;padding:12px 14px;border-top-color:transparent}
+.chk-row.cur .box{border-color:rgb(var(--c1));box-shadow:0 0 0 4px rgba(var(--c1),.22)}
+.chk-row.cur .tx{color:#fff;font-weight:500}
+.chk-row.wait .box{border-style:dashed;color:var(--ink3);font-size:14px}
+.chk-row.block .box{border-color:var(--amber);color:var(--amber)}
+.chk-row.chk-more{display:block;font-size:19px;color:var(--ink4);padding:8px 0}
+.focus h1.cjk{word-break:keep-all}          /* a Chinese title breaks at its spaces or punctuation, not inside a word (overflow-wrap still rescues a long run) */
+
+/* proposed blocks (overview) and the automatic-switch label (focus view) */
+.proposed{flex:none;display:flex;align-items:baseline;gap:20px;height:46px;padding:0 24px;margin-bottom:-6px;border:1px dashed rgba(127,168,232,.55);border-radius:14px;font-size:24px;color:var(--mut);white-space:nowrap;overflow:hidden}
+.proposed[hidden]{display:none}
+.proposed b{color:var(--blue);letter-spacing:.14em;font-size:19px}
+.proposed .pt{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.proposed .ph{margin-left:auto;font-size:20px;color:var(--faint)}
+#screen.focusing>.proposed{display:none}
+.autotag{margin:0 0 0 28px;flex:0 1000 auto;max-width:760px;padding:6px 18px;border-radius:999px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);font-size:18px;letter-spacing:.1em;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.autotag[hidden]{display:none}
+/* v3.2 layout: Projects is gone (it repeated Focus, To Do and Waiting); Later this week moved under Waiting and takes the free height */
+#p-waiting{flex:0 1 auto;max-height:36%}
+#p-week{flex:1 1 0}
+.row .s.warn{color:var(--amber)}
+.counts.dense{gap:16px;font-size:20px}
+.counts.dense b{font-size:28px;margin-right:5px}
+
+/* COMPUTE panel: GPU line + the job holding it; the disks sit on the title line. Small and fixed, so it costs the panels above it as little height as possible. */
+#p-compute{flex:0 0 auto}
+#p-compute.stale{opacity:.55}
+#p-compute .hd{float:right;display:flex;align-items:baseline;gap:16px;white-space:nowrap;font-size:18px;font-weight:500;letter-spacing:0;color:var(--faint)}
+#p-compute .hd b{font-size:21px;font-weight:620;margin-left:7px;color:var(--text);font-variant-numeric:tabular-nums}
+#p-compute .hd .dk.warn b{color:var(--amber)}#p-compute .hd .dk.over b{color:var(--red)}
+#p-compute .hd .age{float:none}
+#p-compute .cx{display:flex;align-items:baseline;gap:14px;padding:2px 0 4px}
+#p-compute .big{font-size:32px;font-weight:650;font-variant-numeric:tabular-nums;min-width:80px}
+#p-compute .lab{font-size:18px;font-weight:600;letter-spacing:.08em;color:var(--faint)}
+#p-compute .bar{flex:1;height:8px;border-radius:4px;background:var(--line);overflow:hidden;align-self:center;min-width:60px}
+#p-compute .bar i{display:block;height:100%;background:var(--blue);border-radius:4px}
+#p-compute .sub{font-size:20px;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
+#p-compute .sub.warn{color:var(--amber)}#p-compute .sub.over{color:var(--red)}
+#p-compute .none{font-size:21px;color:var(--faint)}
+#p-compute .row{border-top:0;padding:3px 0 0}
+#p-compute .row .side{font-size:20px;font-weight:500;color:var(--mut)}
+
+/* ==== Liquid Glass (overview) ====
+   Same look as the dashboard, but without backdrop-filter: behind the panels there is only a soft colour wash, and
+   blurring a soft gradient changes nothing visible, so translucent gradient fills + light edges give the glass for free
+   (no GPU cost on the wall machine, and the overview keeps no focus-view styles). Sizes and paddings are unchanged so
+   the fit-to-screen layout is unchanged. */
+html{background:#07080C}
+body{background:transparent}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(900px 640px at 6% -4%,rgba(10,132,255,.46),transparent 70%),radial-gradient(820px 620px at 54% -12%,rgba(191,90,242,.32),transparent 70%),
+             radial-gradient(900px 700px at 100% 104%,rgba(28,170,176,.36),transparent 70%),radial-gradient(700px 600px at 30% 110%,rgba(94,92,230,.26),transparent 70%)}
+.panel{border-radius:28px;border:1px solid rgba(255,255,255,.11);
+  background:linear-gradient(165deg,rgba(255,255,255,.085),rgba(255,255,255,.035) 45%,rgba(255,255,255,.025));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 1px rgba(255,255,255,.02),0 24px 60px -18px rgba(0,0,0,.55)}
+.hero{border-color:rgba(255,255,255,.16);
+  background:linear-gradient(140deg,rgba(10,132,255,.20),rgba(191,90,242,.12) 55%,rgba(255,255,255,.04)),rgba(255,255,255,.03);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 28px 70px -16px rgba(10,40,120,.45)}
+.alert{border-color:rgba(255,179,64,.45);background:linear-gradient(160deg,rgba(255,159,10,.15),rgba(255,159,10,.04) 60%),rgba(255,255,255,.03);
+  box-shadow:inset 0 1px 0 rgba(255,214,150,.22),0 24px 60px -18px rgba(0,0,0,.55)}
+h2{color:rgba(235,235,245,.6)}
+.hero h2{color:#8FC2FF}
+.row{border-top-color:rgba(255,255,255,.08)}
+.row.now{background:rgba(10,132,255,.16);border-radius:14px}
+.day{color:#78B6FF}
+.pri{border:0;border-radius:999px;background:rgba(255,255,255,.08)}
+.pri.p0{background:rgba(255,107,97,.18)}.pri.p1{background:rgba(255,179,64,.16)}
+.tag{border:0;background:rgba(255,255,255,.08);color:#9CC7FF}
+.tag.red{color:var(--red);background:rgba(255,107,97,.14)}
+#p-compute .bar{background:rgba(255,255,255,.1)}
+#p-compute .bar i{background:linear-gradient(90deg,#0A84FF,#64D2FF)}
+#clock{font-weight:200;background:linear-gradient(180deg,#fff 35%,rgba(255,255,255,.72));-webkit-background-clip:text;background-clip:text;color:transparent}
+.pulse{padding:8px 22px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.pulse.fresh .dot{background:#30D158;box-shadow:0 0 12px rgba(48,209,88,.7)}
+.proposed{border-radius:999px;background:rgba(10,132,255,.08)}

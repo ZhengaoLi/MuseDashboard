@@ -13,13 +13,14 @@ FastAPI + SQLite (WAL, single worker) + vanilla JS (no build step), packaged wit
 
 - Single-user tool for a **private network** (localhost / Tailscale / LAN). There are no accounts or login pages. The page and `GET /api/state` are readable by anyone who can reach the port.
 - **Never expose port 5050 to the public internet** and never bind it to a public/shared interface (e.g. campus or café Wi-Fi). The compose file binds only `127.0.0.1` and one extra address you choose.
-- Three **independent** bearer tokens, all in `.env` (never commit it — it is git-ignored):
+- Four **independent** bearer tokens, all in `.env` (never commit it — it is git-ignored):
 
 | Variable | Used by | Purpose | Required |
 |---|---|---|---|
 | `MUSE_TOKEN` | the agent | `POST /api/update` (writes all content) | **yes** (compose refuses to start without it) |
-| `MUSE_HUMAN_TOKEN` | the human's browser | `POST /api/action` (clicks: done / confirm / archive …). Entered once per browser, kept in `localStorage`. | recommended (≥16 chars; without it the buttons are disabled) |
-| `CHRONICLE_TOKEN` | a phone automation | `POST /api/context/events` (optional geofence line) | optional (≥16 chars; unset = endpoint returns 503) |
+| `MUSE_HUMAN_TOKEN` | the human's browser | `POST /api/action` (clicks: done / confirm / archive …) and reading lecture transcripts (`GET /api/lectures`). Entered once per browser, kept in `localStorage`. | recommended (≥16 chars; without it the buttons are disabled) |
+| `CHRONICLE_TOKEN` | a phone automation / activity sync | `POST /api/context/events` (optional geofence line) and `POST /api/work/days` (daily computer-activity aggregates) | optional (≥16 chars; unset = endpoint returns 503) |
+| `RESEARCH_TOKEN` | read-only observers on the server | `POST /api/research/scan` (research-repo scanner), `POST /api/compute` (GPU/disk probe), `POST /api/transcripts` (lecture transcript ingest). The observer scripts themselves are not part of this repository. | optional (≥16 chars; unset = those endpoints return 503) |
 
   Use ≥32 random characters each, all different. The agent must never be given `MUSE_HUMAN_TOKEN`.
 
@@ -42,8 +43,8 @@ cd MuseDashboard
 ### A3. Create `.env`
 ```bash
 cp .env.example .env
-# fill the three tokens with fresh random values (keep the file private):
-for k in MUSE_TOKEN MUSE_HUMAN_TOKEN CHRONICLE_TOKEN; do
+# fill the four tokens with fresh random values (keep the file private):
+for k in MUSE_TOKEN MUSE_HUMAN_TOKEN CHRONICLE_TOKEN RESEARCH_TOKEN; do
   sed -i "s|^$k=.*|$k=$(openssl rand -hex 24)|" .env
 done
 chmod 600 .env
@@ -91,7 +92,7 @@ Replace the test focus with real content afterwards (`focus` is replaced by each
 - Poll `GET /api/state` (no auth) to read what the human sees and what they clicked. Send a `heartbeat` (or any update) at least every `FRESH_MINUTES` so the header stays "fresh".
 
 ### A7. Start on boot (optional but recommended)
-Docker's `restart: unless-stopped` is enough on most hosts. If the Tailscale address must exist before the port can bind, use the systemd template:
+The compose file uses `restart: on-failure`, so Docker does **not** start the container by itself at boot (on a Tailscale host the extra port bind fails if the container starts before the Tailscale address exists). Use the systemd template, which waits for the address and then runs `docker compose up -d` (or change it to `unless-stopped` if you bind only `127.0.0.1`):
 ```bash
 sed -e "s|__USER__|$USER|" -e "s|__PROJECT_DIR__|$PWD|" ui-deploy/muse-control.service.tpl | sudo tee /etc/systemd/system/muse-control.service
 sudo systemctl daemon-reload && sudo systemctl enable --now muse-control
@@ -140,8 +141,10 @@ A phone automation (e.g. an iOS Shortcut) can POST `{"event":"arrived_home","dev
 ## Layout
 ```
 app/            FastAPI backend (main.py routes+auth, db.py storage, schema.py validation, redact.py secret scrubbing,
-                trajectory.py event log + export, alphaxiv.py optional read-only paper source)
-app/protected/  click/auth/confirm layer served at /_ui/ (not editable by the frontend sandbox)
+                trajectory.py event log + export, alphaxiv.py optional read-only paper source, wall.py wall focus,
+                work.py office hours, health.py missed/failed automations + clashes, research.py research observations,
+                compute.py GPU/disk readings, transcripts.py lecture transcripts)
+app/protected/  click/auth/confirm layer and the lecture reader, served at /_ui/ (not editable by the frontend sandbox)
 app/static/     frontend (index.html, app.css, app.js, theme.js; monitor.html = read-only 1920x1080 wall display)
 client/         museboard.py — stdlib client for the agent; papers.py — daily paper collector
 tests/          pytest suite (API, auth, idempotency, append-only journal, XSS, DST/timezones, actions)
@@ -151,7 +154,7 @@ MONITOR.md      wall-display page                    ALPHAXIV.md  optional alpha
 ```
 
 ## Features
-Threads grouped by life area · focus · "needs you" inbox (confirm / decline / choose; sensitive items need a dialog) · 7-day view · timeline · append-only journal and action log · dark mode · optional phone geofence line · **Papers** tab (≤5 recommended papers/day, deduplicated across sources, verifiable quote, human feedback) · secret redaction on write and read · append-only trajectory event log with offline export · read-only wall monitor at `/static/monitor.html` (see `MONITOR.md`).
+Threads grouped by life area · focus · "needs you" inbox (confirm / decline / choose; sensitive items need a dialog) · 7-day view · timeline · append-only journal and action log · dark mode · optional phone geofence line · **Papers** tab (≤5 recommended papers/day, deduplicated across sources, verifiable quote, human feedback) · secret redaction on write and read · append-only trajectory event log with offline export · read-only wall monitor at `/static/monitor.html` with a full-screen **Focus** view for one thread, proposed/confirmed work blocks and self-reload after a deploy (see `MONITOR.md`) · research threads with a bet and lines with gates · office hours from the geofence plus computer-activity aggregates · server health chips (missed or failed automations, clashing events) · optional observers: research-repo scan, GPU/disk COMPUTE panel, lecture transcripts with a **Lectures** reader (in-page search, transcript text never rendered as markup) · iOS-style translucent "glass" look in light and dark.
 
 ## License
 MIT — see `LICENSE`.

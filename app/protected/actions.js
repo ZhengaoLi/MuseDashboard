@@ -54,7 +54,7 @@
   }
 
   var LABEL = { not_attending: "Not attending", attend: "Attending again", stop_reminding: "Stop reminding", resume_reminding: "Resume reminder", ui_action: "Submit", done: "Mark done", reopen: "Reopen", set_status: "Change status", set_stage: "Change stage", ack: "Acknowledge",
-                confirm: "Confirm", decline: "Decline", resolve: "Resolve", choose: "Choose" };
+                wall_show: "Show on wall", wall_clear: "Back to overview", confirm: "Confirm", decline: "Decline", resolve: "Resolve", choose: "Choose" };
 
   function impactOf(s, tid) {
     var o = { tasks: 0, waiting: 0, deadlines: 0, events: 0, reminders: 0, routines: 0 }, now = Date.now() / 1000;
@@ -106,7 +106,7 @@
         free();
         if (res.status === 200) {
           if (body.type === "ui_action") toast(res.json.duplicate ? "Already submitted · waiting for Muse" : "Submitted · waiting for Muse");
-          else toast({ not_attending: "Marked as not attending", attend: "Attending again", stop_reminding: "Stop requested — waiting for Muse to confirm", resume_reminding: "Request sent — waiting for Muse to confirm" }[body.type] || "Done");
+          else toast({ not_attending: "Marked as not attending", attend: "Attending again", stop_reminding: "Stop requested — waiting for Muse to confirm", resume_reminding: "Request sent — waiting for Muse to confirm", wall_show: "Shown on the wall monitor", wall_clear: "Wall monitor is back to the overview" }[body.type] || "Done");
           window.dispatchEvent(new CustomEvent("muse:refresh", { detail: { action: res.json.action } })); return;
         }
         if (res.status === 401) { clearToken(); toast("Token rejected — re-enter it", true); return; }
@@ -185,5 +185,20 @@
     run(d, t);
   }, true);
 
-  window.MuseActions = { version: 1, hasToken: function () { return !!token(); }, forget: clearToken };
+  // GET with the human token, for the protected lecture reader. The token stays in this script; the caller only gets the parsed JSON.
+  // No token yet -> the dialog above; a rejected token is forgotten and asked for again.
+  function get(path) {
+    return new Promise(function (resolve, reject) {
+      function go() {
+        fetch(path, { headers: { "Authorization": "Bearer " + token() }, cache: "no-store" }).then(function (r) {
+          if (r.status === 401) { clearToken(); var e = new Error("401"); e.status = 401; throw e; }
+          if (!r.ok) { var e2 = new Error(String(r.status)); e2.status = r.status; throw e2; }
+          return r.json();
+        }).then(resolve, function (e) { if (e && e.status === 401) { toast("Token rejected \u2014 re-enter it", true); askToken(go); } else reject(e); });
+      }
+      if (!token()) askToken(go); else go();
+    });
+  }
+
+  window.MuseActions = { version: 2, hasToken: function () { return !!token(); }, forget: clearToken, get: get };
 })();

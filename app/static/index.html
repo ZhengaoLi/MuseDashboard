@@ -7,8 +7,8 @@
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png">
-<meta name="theme-color" content="#F7F7F5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -20,6 +20,7 @@
       <div class="today" id="today"></div>
     </div>
     <div class="right">
+      <div class="wall-chip" id="wall-chip" hidden></div>
       <div class="pulse" id="pulse"><span class="dot"></span><span id="pulse-text">Connecting…</span></div>
       <button id="theme-toggle" type="button" aria-label="Toggle dark mode"></button>
     </div>
@@ -29,6 +30,7 @@
     <a href="#week" data-view="week">Week</a>
     <a href="#timeline" data-view="timeline">Timeline</a>
     <a href="#papers" data-view="papers">Papers</a>
+    <a href="#lectures" data-view="lectures">Lectures</a>
     <a href="#log" data-view="log">Log</a>
     <a href="#system" data-view="system">System</a>
   </nav>
@@ -44,12 +46,16 @@
     </div>
     <div class="view" id="view-week" hidden>
       <section id="week-grid" class="card"><h2>7 DAYS</h2><div class="body"></div></section>
+      <section id="work" class="card"><h2>OFFICE HOURS</h2><div class="body"></div></section>
     </div>
     <div class="view" id="view-timeline" hidden>
       <section id="timeline-full" class="card"><h2>TIMELINE</h2><div class="body"></div></section>
     </div>
     <div class="view" id="view-papers" hidden>
       <section id="papers" class="card"><h2>PAPERS</h2><div class="body"></div></section>
+    </div>
+    <div class="view" id="view-lectures" hidden>
+      <section id="lectures" class="card"><h2>LECTURES</h2><div class="body" id="lectures-body"></div></section>
     </div>
     <div class="view" id="view-log" hidden>
       <section id="log" class="card"><h2>LOG</h2><div class="body"></div></section>
